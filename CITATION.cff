@@ -7,6 +7,7 @@ authors:
     given-names: "Dong Thuc"
     affiliation: "Dalian Institute of Chemical Physics, Chinese Academy of Sciences"
 version: "1.0"
+doi: "10.5281/zenodo.25159578"
 date-released: "2026-12-13"
 license: MIT
 repository-code: "https://github.com/vudongthuc/hecaion-echem"

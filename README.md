@@ -2,6 +2,8 @@
 
 # Hecaion
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25159578.svg)](https://doi.org/10.5281/zenodo.25159578)
+
 **Analysis of electrochemical measurements, from raw instrument files to figures.**
 
 Hecaion reads the unedited exports of potentiostats and battery cyclers into one data model and analyses impedance
@@ -118,7 +120,8 @@ print(r["R_inf"], r["R_pol"])
 ## Citation
 
 If you use Hecaion, please cite it as described in [`CITATION.cff`](CITATION.cff) (GitHub shows it under
-"Cite this repository").
+"Cite this repository"). Archived versions are on Zenodo: <https://doi.org/10.5281/zenodo.25159578> (all versions;
+version 1.0: <https://doi.org/10.5281/zenodo.25159579>).
 
 ## License
 
