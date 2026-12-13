@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Hecaion: analysis of electrochemical measurements from raw instrument files to figures"
+type: software
+authors:
+  - family-names: "Vu"
+    given-names: "Dong Thuc"
+    affiliation: "Dalian Institute of Chemical Physics, Chinese Academy of Sciences"
+version: "1.0"
+date-released: "2026-12-13"
+license: MIT
+repository-code: "https://github.com/vudongthuc/hecaion-echem"
+url: "https://hecaion.streamlit.app"
+keywords:
+  - electrochemistry
+  - batteries
+  - impedance spectroscopy
+  - distribution of relaxation times
+  - galvanostatic cycling
+  - state of health

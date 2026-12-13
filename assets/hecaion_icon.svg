@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- a hexagon around an impedance spectrum: the charge-transfer arc on its real axis and the diffusion tail,
+       ending in an ion -->
+  <path d="M32.00 6.00 L54.52 19.00 L54.52 45.00 L32.00 58.00 L9.48 45.00 L9.48 19.00 Z" fill="none" stroke="#2FB4DC" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M15 41 A10 10 0 0 1 35 41 L48 25" fill="none" stroke="#F2604B" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="25" r="4.4" fill="#F2604B"/>
+</svg>

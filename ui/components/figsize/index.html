@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<!--
+Hecaion – direct editing of the plots on a page.
+
+This tiny Streamlit component is rendered once, hidden, in the sidebar. It installs a script into the page itself (not
+this iframe, so that it keeps working when Streamlit re-creates the iframe) that, for every plot wrapped in a container
+keyed "figbox_<key>" (common.show_fig):
+  * puts drag handles on the right edge, bottom edge and corner of the axes frame; dragging changes the frame size
+    (the white margin around it follows), a double-click returns to the automatic size;
+  * nudges the figure size until the frame has the size Python asked for (args.targets);
+  * in "delete mode" (args.edit) makes every element that can be removed clickable: frame edges, tick marks, tick
+    labels, axis titles, legend entries, colour bar, notes and shapes get a box; curves, points, bars and filled areas
+    get a transparent copy on top. Curves and maps are named by trace.meta.eid (common.tag_traces). Removed tick marks
+    (args.hidden) are hidden;
+  * answers export requests (args.req) with a snapshot of the plot as drawn: frame size, axis ranges, tick values and
+    tick labels, so that the exported file matches the screen.
+Events go to Python in one list ({events: [...]}, each with an increasing id); Python acknowledges them (args.ack).
+-->
+<html>
+<head><meta charset="utf-8"></head>
+<body style="margin:0">
+<script id="page-code" type="text/plain">
+(function () {
+  var W = window, D = document, VER = "__VER__";
+  if (W.__hecaionRh && W.__hecaionRh.stop) { try { W.__hecaionRh.stop(); } catch (e) {} }
+  D.querySelectorAll(".hecaion-rh, .hecaion-rh-ghost, .hecaion-del, .hecaion-del-note, .hecaion-del-layer").forEach(function (e) { e.remove(); });
+  var css = D.getElementById("hecaion-rh-css");
+  if (!css) { css = D.createElement("style"); css.id = "hecaion-rh-css"; D.head.appendChild(css); }
+  css.textContent = [
+    '[class*="st-key-figbox_"]{position:relative}',
+    ".hecaion-rh{position:absolute;z-index:5;touch-action:none;border-radius:3px;transition:background .12s}",
+    ".hecaion-rh-e{cursor:ew-resize}",
+    ".hecaion-rh-s{cursor:ns-resize}",
+    ".hecaion-rh-se{cursor:nwse-resize}",
+    ".hecaion-rh-e:hover,.hecaion-rh-s:hover,.hecaion-rh.on{background:rgba(10,132,255,.25)}",
+    ".hecaion-rh-se::after{content:'';position:absolute;right:2px;bottom:2px;width:7px;height:7px;" +
+      "border-right:2px solid rgba(10,132,255,.55);border-bottom:2px solid rgba(10,132,255,.55)}",
+    ".hecaion-rh-se:hover::after,.hecaion-rh-se.on::after{border-color:#0A84FF}",
+    ".hecaion-rh-ghost{position:absolute;z-index:6;box-sizing:border-box;border:1.5px dashed #0A84FF;" +
+      "background:rgba(10,132,255,.06);pointer-events:none}",
+    ".hecaion-rh-ghost span{position:absolute;right:6px;bottom:6px;padding:2px 7px;border-radius:4px;" +
+      "background:#0A84FF;color:#fff;font:12px 'Helvetica Neue',Helvetica,Arial,sans-serif;white-space:nowrap}",
+    ".hecaion-del{position:absolute;z-index:7;box-sizing:border-box;border-radius:2px;cursor:pointer;" +
+      "border:1px dashed rgba(228,26,28,.5)}",
+    ".hecaion-del:hover{border:1.5px solid #E41A1C;background:rgba(228,26,28,.16)}",
+    ".hecaion-del-layer{position:absolute;z-index:6;pointer-events:none;overflow:hidden}",
+    ".hecaion-hit{cursor:pointer;fill:none;stroke:transparent;stroke-width:11px;pointer-events:stroke}",
+    ".hecaion-hit.area{stroke:none;fill:transparent;pointer-events:fill}",
+    ".hecaion-hit:hover{stroke:rgba(228,26,28,.45)}",
+    ".hecaion-hit.area:hover,.hecaion-hit.pt:hover{fill:rgba(228,26,28,.5)}",
+    ".hecaion-hit.pt{stroke:none;fill:transparent;pointer-events:all}",
+    ".hecaion-del-note{position:absolute;z-index:8;padding:2px 8px;border-radius:4px;background:#E41A1C;color:#fff;" +
+      "font:12px 'Helvetica Neue',Helvetica,Arial,sans-serif;pointer-events:none;white-space:nowrap}"
+  ].join("\n");
+
+  if (!Array.isArray(W.__hecaionRhQ)) W.__hecaionRhQ = [];
+  var PREFIX = "st-key-figbox_", MINW = 80, MINH = 60, MAXH = 3000, seq = 0, chk = {}, answered = {}, timers = {};
+  var CM = 0.75 / 72 * 2.54;  // px -> cm (Plotly px are CSS px, 96 per inch)
+
+  function cfg() { return W.__hecaionRhCfg || {targets: {}, edit: [], req: {}, hidden: {}, tips: {}}; }
+  function tip(k, d) { var t = cfg().tips || {}; return t[k] || d; }
+  function send(ev) { ev.id = Date.now() * 1000 + (seq++ % 1000); W.__hecaionRhQ.push(ev); }
+  function keyOf(box) {
+    for (var i = 0; i < box.classList.length; i++) {
+      var c = box.classList[i];
+      if (c.indexOf(PREFIX) === 0) return c.slice(PREFIX.length);
+    }
+    return null;
+  }
+  function gdOf(box) { return box.querySelector(".js-plotly-plot"); }
+  function editing(box) { return (cfg().edit || []).indexOf(keyOf(box)) >= 0; }
+  function setBox(el, l, t, w, h) {
+    el.style.left = l + "px"; el.style.top = t + "px"; el.style.width = Math.max(0, w) + "px";
+    el.style.height = Math.max(0, h) + "px"; el.style.display = "";
+  }
+  // the axes frame: union of all subplots, in px from the top-left corner of the figure
+  function frameOf(gd) {
+    var fl = gd && gd._fullLayout;
+    if (!fl || !fl._plots) return null;
+    var L = Infinity, T = Infinity, R = -Infinity, B = -Infinity;
+    Object.keys(fl._plots).forEach(function (k) {
+      var p = fl._plots[k], xa = p.xaxis, ya = p.yaxis;
+      if (!xa || !ya || !isFinite(xa._offset) || !isFinite(ya._offset)) return;
+      L = Math.min(L, xa._offset); R = Math.max(R, xa._offset + xa._length);
+      T = Math.min(T, ya._offset); B = Math.max(B, ya._offset + ya._length);
+    });
+    if (!(R > L && B > T)) return null;
+    return {l: L, t: T, w: R - L, h: B - T, W: fl.width, H: fl.height};
+  }
+  function geom(box) {
+    var gd = gdOf(box), sv = gd && gd.querySelector(".svg-container"), fr = frameOf(gd);
+    if (!sv || !fr || !sv.offsetWidth) return null;
+    var b = box.getBoundingClientRect(), r = sv.getBoundingClientRect();
+    return {gd: gd, ox: r.left - b.left, oy: r.top - b.top, sx: r.left, sy: r.top, bx: b.left, by: b.top,
+            boxW: b.width, fr: fr};
+  }
+  function cmText(w, h) {
+    return Math.round(w) + " × " + Math.round(h) + " px (" + (w * CM).toFixed(1) + " × " +
+      (h * CM).toFixed(1) + " cm)";
+  }
+
+  // ---------------------------------------------------------------- frame handles
+  function place(box) {
+    var hs = box.__rh;
+    if (!hs) return;
+    var g = geom(box);
+    if (!g || editing(box)) { hs.forEach(function (h) { h.style.display = "none"; }); return; }
+    var x = g.ox + g.fr.l, y = g.oy + g.fr.t, w = g.fr.w, h = g.fr.h;
+    setBox(hs[0], x + w - 5, y + 4, 10, h - 4 - 10);  // right edge of the frame
+    setBox(hs[1], x + 4, y + h - 5, w - 4 - 10, 10);  // bottom edge
+    setBox(hs[2], x + w - 9, y + h - 9, 18, 18);      // corner
+    var gh = box.__rhGhost;
+    if (gh && Math.abs(gh.__w - w) < 3 && Math.abs(gh.__h - h) < 3) { gh.remove(); box.__rhGhost = null; }
+  }
+
+  function startDrag(ev, box, dir) {
+    var g0 = geom(box);
+    if (!g0 || ev.button !== 0) return;
+    ev.preventDefault(); ev.stopPropagation();
+    var h = ev.currentTarget, x0 = ev.clientX, y0 = ev.clientY, fr = g0.fr, nw = fr.w, nh = fr.h;
+    var room = g0.boxW - g0.ox;                       // widest figure that fits the column
+    var maxW = Math.max(MINW, room - (fr.W - fr.w));  // widest frame
+    var stretched = fr.W >= room - 2;
+    h.setPointerCapture(ev.pointerId);
+    h.classList.add("on");
+    if (box.__rhGhost) box.__rhGhost.remove();
+    var gh = D.createElement("div"), lab = D.createElement("span");
+    gh.className = "hecaion-rh-ghost"; gh.appendChild(lab); box.appendChild(gh); box.__rhGhost = gh;
+    function draw() {
+      setBox(gh, g0.ox + fr.l, g0.oy + fr.t, nw, nh);
+      lab.textContent = tip("frame", "Frame") + ": " + cmText(nw, nh);
+      gh.__w = nw; gh.__h = nh;
+    }
+    function move(e) {
+      if (dir !== "s") nw = Math.max(MINW, Math.min(maxW, fr.w + e.clientX - x0));
+      if (dir !== "e") nh = Math.max(MINH, Math.min(MAXH, fr.h + e.clientY - y0));
+      draw();
+    }
+    function up() {
+      h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up);
+      h.removeEventListener("pointercancel", up);
+      try { h.releasePointerCapture(ev.pointerId); } catch (e) {}
+      h.classList.remove("on");
+      if (Math.abs(nw - fr.w) < 2 && Math.abs(nh - fr.h) < 2) { gh.remove(); box.__rhGhost = null; return; }
+      var full = dir === "s" ? stretched : nw >= maxW - 1;  // full width: keep following the page width
+      send({key: keyOf(box), kind: "size", w: full ? 0 : Math.round(fr.W + nw - fr.w),
+            h: Math.round(fr.H + nh - fr.h), pw: full ? 0 : Math.round(nw), ph: Math.round(nh)});
+      setTimeout(function () { if (box.__rhGhost === gh) { gh.remove(); box.__rhGhost = null; } }, 4000);
+    }
+    draw();
+    h.addEventListener("pointermove", move); h.addEventListener("pointerup", up);
+    h.addEventListener("pointercancel", up);
+  }
+
+  function attach(box) {
+    if (box.__rh) box.__rh.forEach(function (h) { h.remove(); });
+    box.__rh = ["e", "s", "se"].map(function (dir) {
+      var h = D.createElement("div");
+      h.className = "hecaion-rh hecaion-rh-" + dir;
+      h.addEventListener("pointerdown", function (ev) { startDrag(ev, box, dir); });
+      h.addEventListener("dblclick", function (ev) { ev.preventDefault(); send({key: keyOf(box), kind: "reset"}); });
+      box.appendChild(h);
+      return h;
+    });
+  }
+
+  // the frame size Python asked for (typed in, or kept from a drag): adjust the figure size until it is reached
+  function check(box) {
+    var key = keyOf(box), t = (cfg().targets || {})[key];
+    if (!t) return;
+    var g = geom(box);
+    if (!g) return;
+    var rec = chk[key];
+    if (!rec || rec.n !== t[2]) rec = chk[key] = {n: t[2], tries: 0, at: 0};
+    var dw = t[0] ? t[0] - g.fr.w : 0, dh = t[1] ? t[1] - g.fr.h : 0;
+    if (Math.abs(dw) < 1 && Math.abs(dh) < 1) return;
+    // the margins can move later (labels removed or changed): correct again, a few times per target at most,
+    // and only once the previous correction has had time to arrive
+    if (rec.tries >= 6 || Date.now() - rec.at < 1500) return;
+    rec.tries++; rec.at = Date.now();
+    var Wn = Math.min(Math.round(g.fr.W + dw), Math.floor(g.boxW - g.ox));
+    send({key: key, kind: "fix", n: t[2], w: t[0] ? Wn : 0, h: Math.round(g.fr.H + dh)});
+  }
+
+  // ---------------------------------------------------------------- delete mode
+  function axName(id) { return id.charAt(0) + "axis" + id.slice(1); }
+  function lin(ax, v) { return ax && ax.type === "log" ? Math.pow(10, v) : v; }
+  function near(a, b) { return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)); }
+  // tick marks removed by the user (args.hidden): Plotly cannot drop one mark and keep its number, so the mark is
+  // hidden on the page after every redraw (the exported file drops it the same way)
+  function hideTicks(box) {
+    var gd = gdOf(box), fl = gd && gd._fullLayout, hid = (cfg().hidden || {})[keyOf(box)] || [];
+    if (!fl) return;
+    gd.querySelectorAll("path[class*='tick ticks']").forEach(function (el) {
+      var m = /^([xy]\d*)tick ticks/.exec(el.getAttribute("class") || ""), d = el.__data__;
+      var ax = m && fl[axName(m[1])], off = false;
+      if (ax && d && isFinite(d.x)) {
+        var v = lin(ax, d.x), name = axName(m[1]);
+        off = hid.some(function (h) { return h[0] === name && !!h[2] === !!d.minor && near(h[1], v); });
+      }
+      var want = off ? "none" : "";
+      if (el.style.display !== want) el.style.display = want;
+    });
+  }
+  function overlays(box) {
+    (box.__del || []).forEach(function (e) { e.remove(); });
+    box.__del = [];
+    if (!editing(box)) return;
+    var g = geom(box);
+    if (!g) return;
+    var gd = g.gd, fl = gd._fullLayout, key = keyOf(box), out = box.__del;
+    function add(r, item, label, pad) {
+      pad = pad || 0;
+      var w = r.right - r.left, h = r.bottom - r.top, padx = Math.max(pad, (10 - w) / 2), pady = Math.max(pad, (10 - h) / 2);
+      var d = D.createElement("div");
+      d.className = "hecaion-del";
+      setBox(d, r.left - g.bx - padx, r.top - g.by - pady, w + 2 * padx, h + 2 * pady);
+      d.title = tip("del", "Click to delete") + (label ? ": " + label : "");
+      d.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+      d.addEventListener("click", function (e) {
+        e.preventDefault(); e.stopPropagation();
+        d.style.display = "none";
+        send({key: key, kind: "del", item: item});
+      });
+      box.appendChild(d);
+      out.push(d);
+    }
+    try { traceHits(g, key, box, out); } catch (e) { console.warn("Hecaion delete mode:", e); }
+    function rectOf(el) { var r = el.getBoundingClientRect(); return r.width || r.height ? r : null; }
+    function fromFig(l, t, w, h) { return {left: g.sx + l, top: g.sy + t, right: g.sx + l + w, bottom: g.sy + t + h}; }
+    // shapes drawn by the plot (not the frame lines Hecaion draws itself)
+    gd.querySelectorAll(".shapelayer path[data-index]").forEach(function (el) {
+      var i = +el.getAttribute("data-index"), sh = (fl.shapes || [])[i], r = rectOf(el);
+      if (!sh || !r || String(sh.name || "").indexOf("hecaion-spine") === 0) return;
+      add(r, {k: "shape", idx: i}, "#" + (i + 1), 2);
+    });
+    // labels written at data points (P1, P2...)
+    gd.querySelectorAll(".scatterlayer g.trace .textpoint").forEach(function (el) {
+      var p = el.closest("g.trace"), td = p && p.__data__, t = td && td[0] && td[0].trace, d = el.__data__, r = rectOf(el);
+      if (!eidOf(t) || !d || !r || d.i == null) return;
+      add(r, {k: "ptext", eid: eidOf(t), i: d.i, name: plain(t.name)}, el.textContent);
+    });
+    // colour bars: the bar, its title, its numbers
+    gd.querySelectorAll(".infolayer g.colorbar").forEach(function (el) {
+      var cls = (el.getAttribute("class") || "").split(" ")[0], fills = el.querySelector(".cbfills"), t = null;
+      (gd._fullData || []).forEach(function (x) { if ("cb" + x.uid === cls) t = x; });
+      if (!eidOf(t)) return;
+      var r = fills && rectOf(fills);
+      if (r) add(r, {k: "cbar", eid: eidOf(t)}, tip("cbar", "Colour bar"));
+      el.querySelectorAll("text").forEach(function (x) {
+        var rx = rectOf(x), d = x.__data__;
+        if (!rx || !x.textContent) return;
+        if (/title$/.test(x.getAttribute("class") || "")) add(rx, {k: "cbtitle", eid: eidOf(t)}, x.textContent);
+        else if (d && d.text != null) add(rx, {k: "cblabel", eid: eidOf(t), text: String(d.text)}, x.textContent);
+      });
+    });
+    // frame edges of every subplot
+    var opp = {bottom: "top", top: "bottom", left: "right", right: "left"};
+    Object.keys(fl._plots).forEach(function (sub) {
+      var p = fl._plots[sub];
+      if (p.mainplot || !p.xaxis || !p.yaxis) return;
+      var xa = p.xaxis, ya = p.yaxis, on = {};
+      function mark(ax, def) {
+        if (!ax || !ax.showline) return;
+        var side = ax.side || def;
+        on[side] = true;
+        if (ax.mirror) on[opp[side]] = true;
+      }
+      mark(xa, "bottom"); mark(ya, "left");
+      (p.overlays || []).forEach(function (o) { mark(o.yaxis, "left"); });
+      (fl.shapes || []).forEach(function (sh) {
+        var m = /^hecaion-spine:([^:]+):(\w+)$/.exec(String(sh.name || ""));
+        if (m && m[1] === sub && sh.visible !== false) on[m[2]] = true;
+      });
+      var l = xa._offset, t = ya._offset, w = xa._length, h = ya._length;
+      var rects = {bottom: fromFig(l, t + h - 3, w, 6), top: fromFig(l, t - 3, w, 6),
+                   left: fromFig(l - 3, t, 6, h), right: fromFig(l + w - 3, t, 6, h)};
+      Object.keys(rects).forEach(function (side) {
+        if (on[side]) add(rects[side], {k: "spine", sub: sub, side: side},
+                          tip("edge", "Frame edge") + " – " + tip(side, side));
+      });
+    });
+    // legend entries and title, figure title, notes
+    gd.querySelectorAll("g.legend g.traces").forEach(function (el) {
+      var d = el.__data__, tr = d && d[0] && d[0].trace, r = rectOf(el);
+      if (!tr || !r || tr.index == null) return;
+      add(r, eidOf(tr) ? {k: "legend", eid: eidOf(tr), name: plain(tr.name)} :
+             {k: "legend", idx: tr.index, name: String(tr.name || "")}, plain(tr.name));
+    });
+    gd.querySelectorAll("g.legend .legendtitletext").forEach(function (el) {
+      var r = rectOf(el); if (r) add(r, {k: "legendtitle"}, el.textContent);
+    });
+    gd.querySelectorAll("text.gtitle").forEach(function (el) {
+      var r = rectOf(el); if (r) add(r, {k: "figtitle"}, el.textContent);
+    });
+    gd.querySelectorAll("g.annotation[data-index]").forEach(function (el) {
+      var i = +el.getAttribute("data-index"), an = (fl.annotations || [])[i], r = rectOf(el);
+      if (an && r) add(r, {k: "ann", idx: i, name: String(an.text || "")}, el.textContent);
+    });
+    // axis titles
+    gd.querySelectorAll("text[class$='title']").forEach(function (el) {
+      var m = /^([xy]\d*)title$/.exec(el.getAttribute("class") || ""), r = rectOf(el);
+      if (m && r && el.textContent) add(r, {k: "title", ax: axName(m[1])}, el.textContent);
+    });
+    // tick labels (numbers) and tick marks
+    gd.querySelectorAll("g[class$='tick'] > text").forEach(function (el) {
+      var m = /^([xy]\d*)tick$/.exec(el.parentNode.getAttribute("class") || ""), d = el.__data__ || el.parentNode.__data__;
+      var r = rectOf(el), ax = m && fl[axName(m[1])];
+      if (!m || !d || !r || !ax || !el.textContent || !plainAxis(ax)) return;
+      add(r, {k: "label", ax: axName(m[1]), text: String(d.text), val: lin(ax, d.x)}, el.textContent);
+    });
+    gd.querySelectorAll("path[class*='tick ticks']").forEach(function (el) {
+      var m = /^([xy]\d*)tick ticks/.exec(el.getAttribute("class") || ""), d = el.__data__, r = rectOf(el);
+      var ax = m && fl[axName(m[1])];
+      if (!m || !d || !r || !ax || !isFinite(d.x) || !plainAxis(ax)) return;
+      add(r, {k: "tick", ax: axName(m[1]), val: lin(ax, d.x), minor: !!d.minor, text: String(d.text || "")},
+          tip("tick", "Tick mark") + (d.minor ? " (minor)" : " " + (d.text || "")), 2);
+    });
+    var note = D.createElement("div");
+    note.className = "hecaion-del-note";
+    note.textContent = tip("mode", "Delete mode: click an element to remove it") + " · " +
+      tip("shift", "Shift + click: the whole series");
+    note.style.left = (g.ox + 6) + "px"; note.style.top = (g.oy + 4) + "px";
+    box.appendChild(note);
+    out.push(note);
+  }
+
+  function plainAxis(ax) { return ax.type === "linear" || ax.type === "log" || ax.type === "category"; }
+  function plain(s) { return String(s == null ? "" : s).replace(/<[^>]+>/g, ""); }
+  function eidOf(tr) { return tr && tr.meta && tr.meta.eid ? String(tr.meta.eid) : ""; }
+  // curves, points, filled areas and bars: transparent copies in an SVG on top of the plot (it lets the mouse
+  // through everywhere else)
+  function traceHits(g, key, box, out) {
+    var gd = g.gd, fl = gd._fullLayout, NS = "http://www.w3.org/2000/svg", subs = {}, npts = 0;
+    var wrap = D.createElement("div"), svg = D.createElementNS(NS, "svg");
+    wrap.className = "hecaion-del-layer";
+    setBox(wrap, g.ox, g.oy, fl.width, fl.height);
+    svg.setAttribute("width", fl.width); svg.setAttribute("height", fl.height);
+    wrap.appendChild(svg);
+    function layer(t) {
+      var xa = fl[axName(t.xaxis || "x")], ya = fl[axName(t.yaxis || "y")];
+      if (!xa || !ya) return null;
+      var id = xa._id + ya._id;
+      if (!subs[id]) {
+        var s = D.createElementNS(NS, "svg");
+        s.setAttribute("x", xa._offset); s.setAttribute("y", ya._offset);
+        s.setAttribute("width", xa._length); s.setAttribute("height", ya._length);
+        var lo = D.createElementNS(NS, "g"), hi = D.createElementNS(NS, "g");
+        s.appendChild(lo); s.appendChild(hi); svg.appendChild(s);
+        subs[id] = {lines: lo, pts: hi, x: g.sx + xa._offset, y: g.sy + ya._offset, w: xa._length, h: ya._length};
+      }
+      return subs[id];
+    }
+    function hit(el, parent, item, label, whole) {
+      var tt = D.createElementNS(NS, "title");
+      tt.textContent = tip("del", "Click to delete") + (label ? ": " + label : "") +
+        (whole ? " · " + tip("shift", "Shift + click: the whole series") : "");
+      el.appendChild(tt);
+      el.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+      el.addEventListener("click", function (e) {
+        e.preventDefault(); e.stopPropagation();
+        el.style.display = "none";
+        send({key: key, kind: "del", item: whole && e.shiftKey ? whole : item});
+      });
+      parent.appendChild(el);
+    }
+    function copy(p, L, cls) {
+      var c = D.createElementNS(NS, "path"), m = p.getScreenCTM();
+      if (!m || !p.getAttribute("d")) return null;
+      c.setAttribute("d", p.getAttribute("d"));
+      c.setAttribute("class", "hecaion-hit" + cls);
+      c.setAttribute("transform", "matrix(" + [m.a, m.b, m.c, m.d, m.e - L.x, m.f - L.y].join(" ") + ")");
+      return c;
+    }
+    // grid lines: a click removes the grid of that axis
+    gd.querySelectorAll(".gridlayer path[class*='grid']").forEach(function (p) {
+      var m = /^([xy]\d*)grid/.exec(p.getAttribute("class") || ""), ax = m && fl[axName(m[1])];
+      if (!ax) return;
+      var anchor = ax.anchor && ax.anchor !== "free" ? ax.anchor : "", isx = m[1].charAt(0) === "x";
+      var L = layer(isx ? {xaxis: m[1], yaxis: anchor || "y"} : {xaxis: anchor || "x", yaxis: m[1]});
+      var c = L && copy(p, L, "");
+      if (c) hit(c, L.lines, {k: "grid", ax: axName(m[1])}, "");
+    });
+    gd.querySelectorAll(".cartesianlayer .scatterlayer g.trace").forEach(function (el) {
+      var d = el.__data__, t = d && d[0] && d[0].trace, L = t && layer(t), eid = eidOf(t);
+      if (!L || !eid) return;
+      var nm = plain(t.name), whole = {k: "trace", eid: eid, name: nm};
+      el.querySelectorAll("path.js-fill").forEach(function (p) {
+        var c = copy(p, L, " area"); if (c) hit(c, L.lines, whole, nm);
+      });
+      el.querySelectorAll("path.js-line").forEach(function (p) {
+        var c = copy(p, L, ""); if (c) hit(c, L.lines, whole, nm);
+      });
+      el.querySelectorAll("path.point").forEach(function (p) {
+        var pd = p.__data__, r = p.getBoundingClientRect();
+        if (!pd || pd.i == null || !r.width || ++npts > 4000) return;
+        var cx = (r.left + r.right) / 2 - L.x, cy = (r.top + r.bottom) / 2 - L.y;
+        if (cx < -6 || cy < -6 || cx > L.w + 6 || cy > L.h + 6) return;
+        var c = D.createElementNS(NS, "circle");
+        c.setAttribute("cx", cx); c.setAttribute("cy", cy);
+        c.setAttribute("r", Math.max(4.5, r.width / 2 + 1));
+        c.setAttribute("class", "hecaion-hit pt");
+        hit(c, L.pts, {k: "pt", eid: eid, i: pd.i, name: nm}, tip("point", "Data point") + (nm ? " – " + nm : ""), whole);
+      });
+    });
+    gd.querySelectorAll(".cartesianlayer .barlayer g.trace").forEach(function (el) {
+      var d = el.__data__, t = d && d[0] && d[0].trace, L = t && layer(t), eid = eidOf(t);
+      if (!L || !eid) return;
+      var nm = plain(t.name);
+      el.querySelectorAll("g.point > path").forEach(function (p) {
+        var pd = p.parentNode.__data__, c = pd && pd.i != null && copy(p, L, " area");
+        if (c) hit(c, L.lines, {k: "pt", eid: eid, i: pd.i, name: nm}, nm, {k: "trace", eid: eid, name: nm});
+      });
+    });
+    gd.querySelectorAll(".cartesianlayer .scatterlayer g.trace").forEach(function (el) {
+      var d = el.__data__, t = d && d[0] && d[0].trace, L = t && layer(t), eid = eidOf(t);
+      if (!L || !eid) return;
+      el.querySelectorAll("g.errorbar path").forEach(function (p) {
+        var c = copy(p, L, ""); if (c) hit(c, L.lines, {k: "err", eid: eid, name: plain(t.name)}, plain(t.name));
+      });
+    });
+    box.appendChild(wrap);
+    out.push(wrap);
+  }
+
+  // ---------------------------------------------------------------- export snapshots
+  function axisSnap(ax) {
+    if (!ax || !ax.range || (ax.type !== "linear" && ax.type !== "log")) return null;
+    var vals = [], text = [], minor = [];
+    (ax._vals || []).forEach(function (v) {
+      if (!isFinite(v.x)) return;
+      if (v.minor) { minor.push(lin(ax, v.x)); return; }
+      vals.push(lin(ax, v.x)); text.push(v.text == null ? "" : String(v.text));
+    });
+    return {range: [lin(ax, ax.range[0]), lin(ax, ax.range[1])], vals: vals, text: text, minor: minor};
+  }
+  function snapshot(gd) {
+    var fl = gd && gd._fullLayout, fr = frameOf(gd);
+    if (!fr) return null;
+    var axes = {}, sp = fl._subplots || {};
+    (sp.xaxis || []).concat(sp.yaxis || []).forEach(function (id) {
+      var s = axisSnap(fl[axName(id)]);
+      if (s) axes[axName(id)] = s;
+    });
+    return {frame: [fr.w, fr.h], fig: [fr.W, fr.H], axes: axes};
+  }
+  function answer() {
+    var req = cfg().req || {};
+    Object.keys(req).forEach(function (key) {
+      var n = req[key];
+      if (answered[key] === n) return;
+      answered[key] = n;
+      setTimeout(function () {
+        var snap = null;
+        try {
+          var box = D.querySelector("." + PREFIX + key);
+          snap = box ? snapshot(gdOf(box)) : null;
+        } catch (e) { snap = null; }
+        send({key: key, kind: "snap", req: n, snap: snap});
+      }, 450);
+    });
+  }
+
+  // ---------------------------------------------------------------- keeping up with the page
+  function refresh(box) {
+    try { hideTicks(box); } catch (e) {}
+    place(box);
+    overlays(box);
+    var key = keyOf(box);
+    clearTimeout(timers[key]);
+    timers[key] = setTimeout(function () { check(box); }, 350);
+  }
+  var ro = new ResizeObserver(function (ents) {
+    ents.forEach(function (en) {
+      var box = en.target.closest('[class*="' + PREFIX + '"]');
+      if (box) refresh(box);
+    });
+  });
+  function scan() {
+    D.querySelectorAll('[class*="' + PREFIX + '"]').forEach(function (box) {
+      if (!box.__rh || !box.contains(box.__rh[0])) attach(box);
+      var gd = gdOf(box), sv = gd && gd.querySelector(".svg-container");
+      if (sv && box.__rhSv !== sv) {
+        if (box.__rhSv) ro.unobserve(box.__rhSv);
+        box.__rhSv = sv; ro.observe(sv); ro.observe(box);
+      }
+      if (gd && gd.on && !gd.__rhHooked) {
+        gd.__rhHooked = true;
+        gd.on("plotly_afterplot", function () {
+          var b = gd.closest('[class*="' + PREFIX + '"]');
+          if (b) refresh(b);
+        });
+      }
+      refresh(box);
+    });
+  }
+  function ours(nodes) {
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (!(n.nodeType === 1 && /(^|\s)hecaion-/.test(n.getAttribute("class") || ""))) return false;
+    }
+    return true;
+  }
+  var queued = false;
+  var mo = new MutationObserver(function (muts) {
+    if (queued) return;
+    for (var i = 0; i < muts.length; i++) {
+      var m = muts[i], t = m.target, el = t.nodeType === 1 ? t : t.parentElement;
+      if (ours(m.addedNodes) && ours(m.removedNodes)) continue;          // our own handles and boxes
+      if (el && el.closest(".js-plotly-plot") && !el.classList.contains("js-plotly-plot")) continue;  // Plotly
+      queued = true;
+      requestAnimationFrame(function () { queued = false; scan(); });
+      return;
+    }
+  });
+  mo.observe(D.body, {childList: true, subtree: true});
+  W.__hecaionRh = {ver: VER, update: function () { scan(); answer(); },
+                  stop: function () { mo.disconnect(); ro.disconnect(); }};
+  scan();
+  answer();
+})();
+</script>
+<script>
+(function () {
+  var P = window.parent, VER = "7";
+  function post(type, extra) {
+    var m = {isStreamlitMessage: true, type: type};
+    for (var k in extra) m[k] = extra[k];
+    P.postMessage(m, "*");
+  }
+  try {
+    if (!P.__hecaionRh || P.__hecaionRh.ver !== VER) {
+      var s = P.document.createElement("script");
+      s.textContent = document.getElementById("page-code").textContent.replace("__VER__", VER);
+      P.document.head.appendChild(s);
+      s.remove();
+    }
+  } catch (e) { console.warn("Hecaion plot tools:", e); }
+  var sent = 0, sentAt = 0, resends = 0;
+  window.addEventListener("message", function (ev) {
+    var d = ev.data || {};
+    if (d.type !== "streamlit:render") return;
+    var a = d.args || {};
+    P.__hecaionRhCfg = {targets: a.targets || {}, edit: a.edit || [], req: a.req || {}, hidden: a.hidden || {},
+                       tips: a.tips || {}};
+    var ack = a.ack || 0;
+    P.__hecaionRhQ = (P.__hecaionRhQ || []).filter(function (e) { return e.id > ack; });
+    try { if (P.__hecaionRh) P.__hecaionRh.update(); } catch (e) { console.warn("Hecaion plot tools:", e); }
+  });
+  setInterval(function () {
+    var q = P.__hecaionRhQ || [];
+    if (!q.length) return;
+    var last = q[q.length - 1].id;
+    if (last > sent) { resends = 0; }
+    else if (Date.now() - sentAt < 2500 || resends >= 3) { return; }  // not acknowledged yet: try again later
+    else { resends++; }
+    sent = last; sentAt = Date.now();
+    post("streamlit:setComponentValue", {value: {events: q.slice(-50)}, dataType: "json"});
+  }, 150);
+  post("streamlit:componentReady", {apiVersion: 1});
+  post("streamlit:setFrameHeight", {height: 0});
+})();
+</script>
+</body>
+</html>

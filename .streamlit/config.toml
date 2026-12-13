@@ -1,0 +1,17 @@
+# Streamlit settings for Hecaion (used both locally and on a web server)
+
+[server]
+# largest file accepted by the uploader, in MB
+maxUploadSize = 200
+
+[browser]
+gatherUsageStats = false
+
+[global]
+# switching the UI language re-labels widgets; their values are carried over through Session State,
+# which would otherwise trigger a one-time "default value + Session State" warning
+disableWidgetStateDuplicationWarning = true
+
+[client]
+# hide developer options from the "⋮" menu for visitors
+toolbarMode = "viewer"
