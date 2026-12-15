@@ -10,7 +10,7 @@ Hecaion reads the unedited exports of potentiostats and battery cyclers into one
 spectra, voltammetry, galvanostatic cycling, titration and pulse tests with documented, physics-aware methods. Every
 result can be exported as an editable figure and as a data table.
 
-- **Web app:** <https://hecaion.streamlit.app>
+- **Web app:** <https://hecaion.com>
 - **Run it locally:** see [Installation](#installation)
 - **Developer:** Dr. Vu Dong Thuc, Dalian Institute of Chemical Physics, Chinese Academy of Sciences
 
@@ -121,7 +121,7 @@ print(r["R_inf"], r["R_pol"])
 
 If you use Hecaion, please cite it as described in [`CITATION.cff`](CITATION.cff) (GitHub shows it under
 "Cite this repository"). Archived versions are on Zenodo: <https://doi.org/10.5281/zenodo.25159578> (all versions;
-version 1.0: <https://doi.org/10.5281/zenodo.25159579>).
+version 2.0: <https://doi.org/10.5281/zenodo.25159579>).
 
 ## License
 
