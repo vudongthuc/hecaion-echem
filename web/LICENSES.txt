@@ -1,0 +1,19 @@
+Hecaion (c) 2026 Vu Dong Thuc, MIT License.
+
+This site contains the following software and fonts:
+
+stlite 1.1.0                 Apache License 2.0      https://github.com/whitphx/stlite (changed: worker start, page address)
+Streamlit 1.50.0             Apache License 2.0      https://github.com/streamlit/streamlit
+Pyodide 0.28.2               MPL 2.0                 https://github.com/pyodide/pyodide
+CPython 3.13                 PSF License             https://www.python.org
+NumPy, SciPy, pandas         BSD 3-Clause            https://numpy.org  https://scipy.org  https://pandas.pydata.org
+OpenBLAS                     BSD 3-Clause            https://www.openblas.net
+Plotly                       MIT                     https://github.com/plotly/plotly.py
+Matplotlib                   Matplotlib License      https://matplotlib.org
+openpyxl, et_xmlfile         MIT                     https://openpyxl.readthedocs.io
+Pillow                       MIT-CMU                 https://python-pillow.org
+fastparquet, tenacity        Apache License 2.0
+protobuf                     BSD 3-Clause
+other Python packages        MIT, BSD or Apache, see the METADATA files inside pack/site.bin
+Liberation fonts 2.1.5       SIL Open Font License   https://github.com/liberationfonts
+Carlito                      SIL Open Font License   https://github.com/googlefonts/carlito

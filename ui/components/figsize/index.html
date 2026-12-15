@@ -536,10 +536,13 @@ Events go to Python in one list ({events: [...]}, each with an increasing id); P
       s.remove();
     }
   } catch (e) { console.warn("Hecaion plot tools:", e); }
-  var sent = 0, sentAt = 0, resends = 0;
+  var sent = 0, sentAt = 0, resends = 0, heard = false, tries = 0;
+  // browser version: nothing gets lost on the way, but the answer waits until Python has finished the page
+  var patience = P.HECAION_WORKER ? 30000 : 2500;
   window.addEventListener("message", function (ev) {
     var d = ev.data || {};
     if (d.type !== "streamlit:render") return;
+    heard = true;
     var a = d.args || {};
     P.__hecaionRhCfg = {targets: a.targets || {}, edit: a.edit || [], req: a.req || {}, hidden: a.hidden || {},
                        tips: a.tips || {}};
@@ -552,13 +555,18 @@ Events go to Python in one list ({events: [...]}, each with an increasing id); P
     if (!q.length) return;
     var last = q[q.length - 1].id;
     if (last > sent) { resends = 0; }
-    else if (Date.now() - sentAt < 2500 || resends >= 3) { return; }  // not acknowledged yet: try again later
+    else if (Date.now() - sentAt < patience || resends >= 3) { return; }  // not acknowledged yet: try again later
     else { resends++; }
     sent = last; sentAt = Date.now();
     post("streamlit:setComponentValue", {value: {events: q.slice(-50)}, dataType: "json"});
   }, 150);
   post("streamlit:componentReady", {apiVersion: 1});
   post("streamlit:setFrameHeight", {height: 0});
+  // this frame can be ready before the page listens to it (browser version): say so again until it answers
+  var again = setInterval(function () {
+    if (heard || ++tries > 80) { clearInterval(again); return; }
+    post("streamlit:componentReady", {apiVersion: 1});
+  }, 250);
 })();
 </script>
 </body>

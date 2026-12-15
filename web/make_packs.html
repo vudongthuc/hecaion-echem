@@ -1,0 +1,92 @@
+<!doctype html>
+<!--
+Builds the two library packs of the browser version, inside a browser (needed only when a library changes):
+  site.tar.gz    what the app needs to start: NumPy, SciPy, pandas, Plotly, openpyxl, Streamlit's dependencies
+  export.tar.gz  Matplotlib and the fonts, unpacked when the first figure file is made
+Both hold compiled Python (.pyc) only, without tests and without the parts the app never imports.
+
+Use: python3 web/build.py packs    (starts a local server, then open http://127.0.0.1:8091/make_packs.html)
+The page fetches the pinned packages, builds the packs and hands them back to web/vendor/.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Library packs</title></head>
+<body style="font:15px/1.6 Arial, sans-serif; margin:2rem"><h1>Library packs</h1><pre id="log"></pre>
+<script type="module">
+import { loadPyodide } from "./pyodide/pyodide.mjs";
+const log = (s) => { document.getElementById("log").textContent += s + "\n"; };
+const put = async (name, proxy) => {
+  const u8 = proxy instanceof Uint8Array ? proxy : proxy.toJs();
+  const r = await fetch("/put/" + name, {method: "PUT", body: u8});
+  log(name + ": " + (u8.length / 1e6).toFixed(1) + " MB " + (r.ok ? "saved" : "NOT SAVED " + r.status));
+};
+try {
+  const py = await loadPyodide({indexURL: new URL("./pyodide/", location.href).href});
+  log("Python " + py.version);
+  await py.loadPackage(["micropip", "numpy", "scipy", "pandas", "fastparquet", "protobuf", "pillow", "matplotlib", "jinja2",
+    "cachetools", "packaging", "typing-extensions", "narwhals", "six", "pytz"]);
+  await py.runPythonAsync(`
+import micropip
+await micropip.install(["plotly==7.1.0", "openpyxl==3.1.5", "blinker==1.9.0", "tenacity==9.1.2"])
+`);
+  log("packages installed");
+  // fonts with the letter widths of Arial, Times New Roman, Courier New and Calibri
+  const dir = "/lib/python3.13/site-packages/matplotlib/mpl-data/fonts/ttf/";
+  for (const f of await (await fetch("fonts/list.json")).json())
+    py.FS.writeFile(dir + f, new Uint8Array(await (await fetch("fonts/" + f)).arrayBuffer()));
+  await py.runPythonAsync(`
+import gzip, io, os, tarfile
+from importlib._bootstrap_external import _code_to_timestamp_pyc
+
+# put the new fonts into the font list that comes with the browser build of Matplotlib
+import matplotlib
+from matplotlib import font_manager
+font_manager._load_fontmanager(try_read_cache=False)
+font_manager.fontManager = font_manager._load_fontmanager()
+font_manager.findfont = font_manager.fontManager.findfont
+for fam in ("Liberation Sans", "Liberation Serif", "Liberation Mono", "Carlito", "DejaVu Sans"):
+    font_manager.findfont(fam, fallback_to_default=False)
+
+SP = "/lib/python3.13/site-packages"
+EXPORT = {"matplotlib", "mpl_toolkits", "contourpy", "kiwisolver", "cycler", "fonttools", "fontTools", "pyparsing", "pylab"}
+SKIP = {"micropip", "__pycache__", "etc", "share"}
+SKIP_DIR = ("plotly/package_data/datasets", "plotly/labextension", "plotly/figure_factory", "plotly/matplotlylib", "plotly/data",
+            "scipy/datasets", "scipy/odr", "scipy/misc", "scipy/fftpack", "scipy/cluster", "mpl_toolkits",
+            "matplotlib/mpl-data/sample_data", "matplotlib/mpl-data/images", "matplotlib/mpl-data/fonts/afm",
+            "matplotlib/mpl-data/fonts/pdfcorefonts", "matplotlib/mpl-data/stylelib")
+SKIP_END = (".pyi", ".pxd", ".pyx", ".h", ".hpp", ".c", ".cpp", ".md", ".rst", ".a", ".map", ".exe", ".dll", ".js")
+
+
+def pack(wanted):
+    buf, n = io.BytesIO(), 0
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as gz, \\
+            tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        def add(name, data):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tar.addfile(ti, io.BytesIO(data))
+        for r, ds, fs in os.walk(SP):
+            ds.sort()
+            for f in sorted(fs):
+                rel = os.path.relpath(os.path.join(r, f), SP)
+                top = rel.split("/")[0]
+                if top in SKIP or top.startswith(("micropip-", "plotly-7.1.0.data")) or not wanted(top):
+                    continue
+                if any(rel.startswith(d + "/") for d in SKIP_DIR) or rel.endswith(SKIP_END) \\
+                        or "/tests/" in rel or "__pycache__" in rel:
+                    continue
+                data = open(os.path.join(r, f), "rb").read()
+                if f.endswith(".py"):
+                    data = bytes(_code_to_timestamp_pyc(compile(data, rel, "exec", dont_inherit=True), 0, 0))
+                    rel += "c"
+                add(SP.lstrip("/") + "/" + rel, data)
+                n += 1
+    print(n, "files")
+    return buf.getvalue()
+
+
+is_export = lambda top: top.split("-")[0].removesuffix(".py").lower() in {e.lower() for e in EXPORT}
+`, {});
+  await put("site.tar.gz", py.runPython("pack(lambda top: not is_export(top))"));
+  await put("export.tar.gz", py.runPython("pack(is_export)"));
+  log("DONE");
+} catch (e) { log("ERROR " + e); throw e; }
+</script></body></html>

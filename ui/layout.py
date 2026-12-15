@@ -7,6 +7,7 @@ results), closed by the method, its assumptions and references.
 from __future__ import annotations
 
 import html
+import json
 from typing import Optional
 
 from echem.io import KINDS, export_workspace, import_workspace
@@ -176,6 +177,22 @@ def top_bar():
     return ws_slot
 
 
+def _workspace_file(ds, build: bool):
+    """The saved workspace (.zip) as bytes, made again only when a dataset has changed; None when it has changed and
+    `build` is False. Tables are never edited in place, so the same table object means the same data."""
+    ss = st.session_state
+    tables = [d.df for d in ds.values()]
+    rest = json.dumps([[k, d.name, d.kind, d.meta] for k, d in ds.items()], ensure_ascii=False, default=str)
+    old = ss.get("_workspace_file")
+    if old and old[1] == rest and len(old[0]) == len(tables) and all(a is b for a, b in zip(old[0], tables)):
+        return old[2]
+    if not build:
+        return None
+    raw = export_workspace(ds)
+    ss["_workspace_file"] = (tables, rest, raw)
+    return raw
+
+
 def workspace_button(slot):
     ds = common.all_datasets()
     n = len(ds)
@@ -193,9 +210,15 @@ def workspace_button(slot):
         st.caption(tr("Dữ liệu chỉ nằm trong bộ nhớ của phiên làm việc này: không ghi lên server, người khác không "
                       "xem được, và sẽ mất khi đóng hoặc tải lại trang. Hãy tải kết quả (CSV, ảnh) hoặc cả workspace "
                       "(.zip) về máy; lần sau mở lại bằng nút Mở."))
-        st.download_button("Lưu", export_workspace(ds) if n else b"", file_name="hecaion_workspace.zip",
-                           mime="application/zip", icon=":material/download:", disabled=not n,
-                           help="Tải workspace về máy (.zip)", key="ws_download", width="stretch")
+        # many points take a while to write: only when asked for
+        raw = _workspace_file(ds, sum(d.df.size for d in ds.values()) < 1_000_000) if n else b""
+        if raw is None and st.button(L("Tạo file workspace", "Create the workspace file"), icon=":material/draft:",
+                                     key="ws_build", width="stretch"):
+            raw = _workspace_file(ds, True)
+        if raw is not None:
+            st.download_button("Lưu", raw, file_name="hecaion_workspace.zip",
+                               mime="application/zip", icon=":material/download:", disabled=not n,
+                               help="Tải workspace về máy (.zip)", key="ws_download", width="stretch")
         up = st.file_uploader("Mở workspace (.zip)", type=["zip"], key="ws_upload")
         if up is not None and st.button("Nạp workspace", icon=":material/upload:", type="primary", width="stretch"):
             try:

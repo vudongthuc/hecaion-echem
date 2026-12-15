@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 .DS_Store
 .streamlit/secrets.toml
+
+# browser version: runtime and library packs (about 100 MB, see web/build.py) and the built files
+web/vendor/
+public_release/

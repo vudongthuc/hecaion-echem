@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import io
 import re
+import sys
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -36,7 +37,6 @@ _FREE_FONT = {"Arial": "Liberation Sans", "Helvetica": "Liberation Sans", "Times
 # --------------------------------------------------------------------------------------
 def to_rgba(c, default=(0, 0, 0, 1.0)) -> Tuple[float, float, float, float]:
     """Plotly colour string ('#abc', 'rgb(..)', 'rgba(..)', CSS name) → Matplotlib RGBA tuple."""
-    from matplotlib import colors as mcolors
     if c is None:
         return default
     if isinstance(c, (tuple, list)) and len(c) in (3, 4):
@@ -46,10 +46,14 @@ def to_rgba(c, default=(0, 0, 0, 1.0)) -> Tuple[float, float, float, float]:
     if m:
         p = [float(v) for v in m.group(1).replace("%", "").split(",")]
         return (p[0] / 255, p[1] / 255, p[2] / 255, p[3] if len(p) > 3 else 1.0)
+    if s in ("none", "transparent"):
+        return (0.0, 0.0, 0.0, 0.0)
+    from PIL import ImageColor
     try:
-        return mcolors.to_rgba(s)
+        p = ImageColor.getrgb(s)
     except ValueError:
         return default
+    return (p[0] / 255, p[1] / 255, p[2] / 255, p[3] / 255 if len(p) > 3 else 1.0)
 
 
 def to_hex(c, default: str = "#000000") -> str:
@@ -715,6 +719,30 @@ def _usable_font(family: str) -> str:
 # --------------------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------------------
+def _need_matplotlib():
+    """The browser version of the app (folder web/) starts without Matplotlib: it is in a pack of its own, unpacked
+    when the first file is made. Everywhere else Matplotlib is simply installed."""
+    if sys.platform != "emscripten":
+        return
+    import importlib
+    import importlib.util
+    if importlib.util.find_spec("matplotlib"):
+        return
+    import tarfile
+
+    import js
+    req = js.XMLHttpRequest.new()
+    version = js.URLSearchParams.new(js.location.search).get("export") or ""
+    req.open("GET", js.URL.new(f"../pack/export.bin?v={version}", js.location.href).href, False)
+    req.responseType = "arraybuffer"
+    req.send()
+    if req.status != 200:
+        raise RuntimeError(f"export.bin: {req.status}")
+    with tarfile.open(fileobj=io.BytesIO(req.response.to_bytes()), mode="r:*") as tar:
+        tar.extractall("/")
+    importlib.invalidate_caches()
+
+
 def render(fig, fmt: str = "svg", width_px: int = 800, height_px: int = 600,
            frame_px: Optional[Tuple[float, float]] = None, snap: Optional[Dict] = None,
            hidden_ticks: Optional[List[Dict]] = None) -> bytes:
@@ -724,6 +752,7 @@ def render(fig, fmt: str = "svg", width_px: int = 800, height_px: int = 600,
     that the frame in the file has this size whatever the labels need. snap: the plot as drawn on the page
     (ui/components/figsize: axis ranges, tick values, tick labels). hidden_ticks: tick marks the user removed
     ({"ax": "xaxis", "val": 0.5, "minor": False}); their numbers stay."""
+    _need_matplotlib()
     import matplotlib
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure

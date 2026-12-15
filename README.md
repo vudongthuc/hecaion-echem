@@ -106,6 +106,7 @@ ui/                 pages, layout, plot tools and theory texts
 tests/              automated tests
 sample_data/        example files
 assets/             logo
+web/                browser version served at hecaion.com (the same Python code, run by Pyodide and stlite)
 ```
 
 The analysis core can also be used from scripts, for example:

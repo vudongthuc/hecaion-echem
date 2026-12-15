@@ -62,7 +62,7 @@ def brand():
 # Streamlit (1.50) has no Python call to change the theme; viewers change it in ⋮ → Settings. The button below
 # performs those same clicks in the page (hidden from view), so the choice is Streamlit's own: per browser, kept
 # across visits, no page reload and no loss of the workspace.
-_THEME_JS = """
+_THEME_JS = r"""
 <script>
 (async () => {
   const target = "__TARGET__";
@@ -1620,7 +1620,9 @@ def _auto_size(skey: str, k: str):
 
 
 def _export_sig(fig, fmt: str) -> str:
-    return hashlib.md5(f"{fig.to_json()}|{fmt}|{is_en()}".encode()).hexdigest()
+    # sorted: the same figure can come out with its keys in another order on the next run
+    same = json.dumps(json.loads(fig.to_json()), sort_keys=True)
+    return hashlib.md5(f"{same}|{fmt}|{is_en()}".encode()).hexdigest()
 
 
 def _export_controls(fig, skey: str, name: str, bar):
@@ -1635,7 +1637,7 @@ def _export_controls(fig, skey: str, name: str, bar):
         ss[k + "pw"], ss[k + "ph"] = size.get("pw"), size.get("ph")
         st.markdown("**" + tr("Khung trục (px)") + "**")
         c1, c2 = st.columns(2)
-        for col, lab, wk, top in ((c1, "Rộng", "pw", 6000), (c2, "Cao", "ph", 4000)):
+        for col, lab, wk, top in ((c1, L("Rộng", "Width"), "pw", 6000), (c2, L("Cao", "Height"), "ph", 4000)):
             col.number_input(lab, 40, top, step=10, key=k + wk, placeholder=tr("tự động"), on_change=_set_frame,
                              args=(skey, k, mx, my, cur_w, cur_h))
         pw, ph = size.get("pw"), size.get("ph")
@@ -1667,7 +1669,6 @@ def _export_controls(fig, skey: str, name: str, bar):
         if req and not req.get("done"):
             st.caption(":material/hourglass_top: " + tr("Đang lấy đồ thị trên màn hình…"))
         elif req and req.get("done") and not req.get("used"):
-            req["used"] = True
             from echem.figure_export import render
             out = tr_fig(go.Figure(fig))  # the file follows the language of the page
             snap = req.get("snap")
@@ -1681,6 +1682,7 @@ def _export_controls(fig, skey: str, name: str, bar):
                                "fmt": req["fmt"]}
             except Exception as e:  # pragma: no cover
                 st.error(f"Không tạo được file: {e}")
+            req["used"] = True  # only now: a page that runs again while the file is drawn starts over
         f = files.get(skey)
         if f and f["fmt"] == fmt and f["sig"] == _export_sig(fig, fmt):
             st.download_button(f"Tải {f['name']}", f["data"], file_name=f["name"], mime=_EXPORT_MIME[fmt],
