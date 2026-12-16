@@ -1,5 +1,6 @@
-/* Keeps a copy of the start page (index.html; the packs are kept by pack_worker.js). The page still comes from the web host;
-   only when that does not answer within a few seconds, the copy opens the app. See pack_worker.js for why that happens. */
+/* Opens the app from a kept copy of the start page when the web host does not answer within two seconds; otherwise the page
+   comes from the web host. See pack_worker.js for why that happens; the packs are kept there. index.html keeps the first copy.
+   Nothing here may wait for the network in "install" or "activate": the browser holds every visit back until they are done. */
 const KEEP = "hecaion-page", PAGE = /^\/(PAGES)?\/?$/;
 const load = async (req) => {
   const r = await fetch(req, {cache: "no-cache"});
@@ -10,12 +11,12 @@ const load = async (req) => {
   return r;
 };
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim().then(() => load("/")).catch(() => {})));
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   if (e.request.mode !== "navigate" || u.origin !== self.location.origin || !PAGE.test(u.pathname)) return;
   const net = load(e.request);
-  e.waitUntil(net.catch(() => {}));
+  net.catch(() => {});
   e.respondWith((async () => {
     const copy = await (await caches.open(KEEP)).match("/");
     if (!copy) return net;

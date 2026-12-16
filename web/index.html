@@ -51,15 +51,15 @@
       "version of Chrome, Edge, Firefox or Safari.";
   }
   // /eis comes here as /?page=eis when the web host does not know the addresses of the pages (see build.py)
-  var at = new URL(location.href), page = at.searchParams.get("page");
+  var came = location.href.split("#")[0], at = new URL(location.href), page = at.searchParams.get("page");
   if (/^[a-z]+$/.test(page || "")) { at.pathname = "/" + page; at.searchParams.delete("page"); }
   if (at.pathname.length > 1) at.pathname = at.pathname.replace(/\/+$/, "");
   if (at.href !== location.href) history.replaceState(null, "", at.href);
 
-  // Downloads, see pack_worker.js: two files, both asked for here, before anything else of the page. "page" is the
+  // Downloads, see pack_worker.js: asked for here, before anything else of the page. "page" is the
   // interface, "app" Hecaion itself, "start" Python, "core" the libraries of the first page; a page with an analysis also
   // needs "tools", "arrow" (tables) and "charts".
-  window.HECAION_LOAD = {};
+  window.HECAION_LOAD = [];
   var got = {}, packs = {}, hand = {}, slow = false, broken = false, ready = false, waiting = false;
   var first = ["page", "app", "start", "core"];
   if (/^\/(eis|tplus|cv|lsv|tafel|gcd|gitt|state)$/.test(at.pathname)) first.push("tools", "arrow", "charts");
@@ -68,27 +68,24 @@
   for (let k in packs) packs[k].catch(function () {});
   (function () {
     var code = URL.createObjectURL(new Blob([document.getElementById("pack_worker").textContent], {type: "text/javascript"}));
-    PACKS.files.forEach(function (file) {
-      var parts = Object.keys(PACKS.packs).filter(function (k) { return PACKS.packs[k].file === file; })
-        .map(function (k) { return Object.assign({name: k}, PACKS.packs[k]); });
-      var w = new NativeWorker(code);
-      var stop = function (why) { parts.forEach(function (p) { hand[p.name].no(new Error(why)); }); };
-      w.onmessage = function (e) {
-        var d = e.data;
-        if (d.log) window.HECAION_LOAD[file] = d.log;
-        if (d.name) { got[d.name] = d.got; show(); }
-        if (d.buffer) hand[d.name].ok(d.buffer);
-        if (d.error) stop(d.error);
-        if (d.gone) {  // this page is a kept copy of an earlier version
-          if (!ready && window.caches && !sessionStorage.getItem("again")) {
-            sessionStorage.setItem("again", "1");
-            caches.delete("hecaion-page").then(function () { location.reload(); });
-          } else stop("gone");
-        }
-      };
-      w.onerror = function (e) { stop(e.message || file); };
-      w.postMessage({file: file, parts: parts, hosts: HOSTS, begin: 1});
-    });
+    var parts = Object.keys(PACKS.packs).map(function (k) { return Object.assign({name: k}, PACKS.packs[k]); });
+    var w = new NativeWorker(code);
+    var stop = function (why) { parts.forEach(function (p) { hand[p.name].no(new Error(why)); }); };
+    w.onmessage = function (e) {
+      var d = e.data;
+      if (d.log) window.HECAION_LOAD = d.log;
+      if (d.name) { got[d.name] = d.got; show(); }
+      if (d.buffer) hand[d.name].ok(d.buffer);
+      if (d.error) stop(d.error);
+      if (d.gone) {  // this page is a kept copy of an earlier version
+        if (!ready && window.caches && !sessionStorage.getItem("again")) {
+          sessionStorage.setItem("again", "1");
+          caches.delete("hecaion-page").then(function () { location.reload(); });
+        } else stop("gone");
+      }
+    };
+    w.onerror = function (e) { stop(e.message || "pack worker"); };
+    w.postMessage({file: PACKS.file, turns: PACKS.turns, parts: parts, hosts: HOSTS, hot: first});
   })();
   function want(name) { return packs[name]; }
   function sum(names, of) { return names.reduce(function (n, k) { return n + of(k); }, 0); }
@@ -119,6 +116,7 @@
   var more = null;
   function tell(on) {
     waiting = on;
+    if (on) calm();
     if (on && !more) {
       more = document.createElement("div");
       more.id = "more";
@@ -132,8 +130,10 @@
 
   // the app's own worker: its code is in the pack "page"; it gets the other packs from here
   var app = null, appReady = new Promise(function (ok) { app = ok; });
+  // what the first page does not need is handed over when that page is there: unpacking it would hold the start up
+  var calm = null, isCalm = new Promise(function (ok) { calm = ok; });
   function give(name) {
-    return Promise.all([want(name), appReady]).then(function (r) {
+    return Promise.all([want(name), appReady, first.includes(name) || isCalm]).then(function (r) {
       r[1].postMessage({type: "hecaion:pack", name: name, buffer: r[0], packed: !PACKS.packs[name].keep}, [r[0]]);
     }, function (e) {
       console.error(e);
@@ -155,7 +155,8 @@
     return lazy.then(function (m) { return m[file]; });
   };
   ["app", "start", "core", "tools", "samples", "export", "rest"].forEach(give);
-  want("arrow").then(arrowBytes, function (e) { console.error(e); HECAION_ARROW_OK(); });
+  Promise.all(first.map(want)).then(function () { setTimeout(calm, 6000); }, calm);  // should the first page wait for one of them
+  Promise.all([want("arrow"), first.includes("arrow") || isCalm]).then(function (r) { arrowBytes(r[0]); }, function (e) { console.error(e); HECAION_ARROW_OK(); });
 
   window.Worker = class extends NativeWorker {
     constructor(url, opt) {
@@ -179,12 +180,20 @@
     if (!document.querySelector(".st-key-ele_bar, .ele-eyebrow")) return;
     seen.disconnect();
     ready = true;
+    setTimeout(calm, 300);
     bar.style.width = "100%";
     wait.className = "done";
     window.HECAION_READY = Math.round(performance.now());
     setTimeout(function () { wait.remove(); }, 600);
     sessionStorage.removeItem("again");
-    if (navigator.serviceWorker) navigator.serviceWorker.register("/sw.js").catch(function () {});
+    if (navigator.serviceWorker && window.caches) {
+      // sw.js needs a copy of this page: the browser still has it, no need to ask the web host again
+      fetch(came, {cache: "force-cache"}).then(function (r) { return r.ok ? r.text() : ""; }).then(function (t) {
+        if (t.includes('id="pack_worker"')) return caches.open("hecaion-page").then(function (c) {
+          return c.put("/", new Response(t, {headers: {"Content-Type": "text/html; charset=utf-8"}}));
+        });
+      }).catch(function () {}).then(function () { return navigator.serviceWorker.register("/sw.js"); }).catch(function () {});
+    }
     Promise.all(Object.keys(packs).map(want)).then(function () {  // packs of earlier versions
       if (!window.caches) return;
       var now = Object.values(PACKS.packs).map(function (p) { return HOSTS[0] + "/pack/" + p.sha; });

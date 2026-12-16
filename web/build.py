@@ -12,8 +12,8 @@ Streamlit 1.50). hecaion.com serves the folder this script writes.
 The web host must be connected to the branch "site", never to "main".
 
 What a visitor downloads is cut into packs (LZMA), in the order in which they are needed, so that the first page shows
-after about 13 MB and the rest comes in the background. They lie one after the other in two files (folder pack/, a new name
-for every new content): see FILES and TIERS below, pack_worker.js (downloads), worker_head.js and speedups.py (a module
+after about 13 MB and the rest comes in the background. They lie one after the other in one file (folder pack/, a new name
+for every new content; a browser keeps the packs apart and only fetches the new ones): see ORDER and TIERS below, pack_worker.js (downloads), worker_head.js and speedups.py (a module
 whose pack has not come yet) and sw.js (the start page when the web host does not answer). web/modules.txt lists the library
 files the first page ("core") and the analyses ("tools") load, as recorded in the browser; a file in neither list goes to
 the pack "rest" and still works, only later.
@@ -45,8 +45,8 @@ HOSTS = ["https://hecaion.com", "https://www.hecaion.com"]  # two names of the s
 SITE = "lib/python3.13/site-packages/"
 # scripts for charts, tables and number fields with a calendar: after the first page
 CHARTS = ("index-CECyqIrl-C4oeFZfg.js", "index-8B5BiglZ-Cq8kohhv.js", "index-DQpSdbfe-BtE5M398.js", "timepicker-Buj3NwSV-Bji7_6Y4.js")
-# the downloads and the order of the packs in them: what changes with the app, and what stays as long as the libraries do
-FILES = (("app", ("page", "app")), ("lib", ("start", "core", "tools", "arrow", "charts", "samples", "export", "rest")))
+# the order of the packs in the download: the first four are what the first page needs
+ORDER = ("page", "app", "start", "core", "tools", "arrow", "charts", "samples", "export", "rest")
 # the letters and icons of the app's design
 FONTS = [f + ".woff2" for f in ("0462f03bdf9d9e26", "f28c23acad0b6d75", "eae34984b3dc1874", "5916a24fa3ab2b17", "b4230e7e83f57db8",
                                 "a804e71d97445f8d", "512f7db3dabc21be", "73f43276a79ab4fb")]
@@ -263,9 +263,12 @@ RewriteRule ^({PAGES})/?$ index.html [L]
 AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json application/wasm image/svg+xml
 </IfModule>
 <IfModule mod_headers.c>
-# the packs are fetched from hecaion.com or www.hecaion.com, whichever answers
+# the packs are fetched from hecaion.com and www.hecaion.com (see pack_worker.js): each allows the pages of the other
+SetEnvIfNoCase Host "^www\\." HECAION_WWW
 <FilesMatch "\\.bin$">
-Header set Access-Control-Allow-Origin "*"
+Header set Access-Control-Allow-Origin "https://www.hecaion.com"
+Header set Access-Control-Allow-Origin "https://hecaion.com" env=HECAION_WWW
+Header set Access-Control-Allow-Credentials "true"
 Header set Access-Control-Allow-Headers "Range"
 </FilesMatch>
 <FilesMatch "\\.(js|mjs|css|wasm|bin|woff2|zip|json)$">
@@ -301,18 +304,24 @@ def build():
            "charts": pack(sorted((f, t.encode("utf-8")) for f, t in charts.items())),
            "arrow": read(VENDOR, "stlite", "assets", "1b1a876c211e4f13.wasm"), "start": pack(sorted(start_files().items()))}
     raw.update({k: pack(sorted(files.items())) for k, files in python_packs(stand_in).items()})
-    info, names = {}, []
-    for name, parts in FILES:
-        small = [squeeze(raw[k]) for k in parts]
-        file = f"{name}-{hashlib.sha256(b''.join(small)).hexdigest()[:10]}.bin"
-        write(b"".join(small), OUT, "pack", file)
-        names.append(file)
-        for i, k in enumerate(parts):
-            info[k] = {"file": file, "from": sum(map(len, small[:i])), "size": len(small[i]), "raw": len(raw[k]),
-                       "sha": hashlib.sha256(small[i]).hexdigest()[:32], "keep": k not in ("samples", "export", "rest")}
+    small = [squeeze(raw[k]) for k in ORDER]
+    row = b"".join(small)
+    name = "hecaion-" + hashlib.sha256(row).hexdigest()[:10]
+    info = {k: {"file": name + ".bin", "from": sum(map(len, small[:i])), "size": len(small[i]), "raw": len(raw[k]),
+                "sha": hashlib.sha256(small[i]).hexdigest()[:32], "keep": k not in ("samples", "export", "rest")}
+            for i, k in enumerate(ORDER)}
+    write(row, OUT, "pack", name + ".bin")
+    # the packs of the first page once more, beginning at other places (see pack_worker.js)
+    core = info["core"]
+    hot = core["from"] + core["size"]
+    turns = [{"file": name + ".bin", "from": 0, "size": len(row)}]
+    for i, at in enumerate((core["from"], info["start"]["from"], core["from"] + core["size"] // 2), 1):
+        more = i == 1  # with all other packs behind it
+        write(row[at:hot] + row[:at] + (row[hot:] if more else b""), OUT, "pack", f"{name}-{i}.bin")
+        turns.append({"file": f"{name}-{i}.bin", "from": at, "size": hot, "more": more})
     lists = {"packs": info, "hosts": HOSTS}
     index = read(HERE, "index.html", mode="r")
-    index = once(index, "/*PACKS*/{}", json.dumps({**lists, "files": names, "left": sorted(left)}))
+    index = once(index, "/*PACKS*/{}", json.dumps({**lists, "file": name + ".bin", "turns": turns, "left": sorted(left)}))
     index = once(index, "/*PACK_WORKER*/", read(HERE, "lzma.js", mode="r") + read(HERE, "pack_worker.js", mode="r"))
     index = once(index, "/*LOGO*/", "data:image/svg+xml;base64," + base64.b64encode(read(ROOT, "assets", "hecaion_logo.svg")).decode())
     index = once(index, "/*TAR*/", read(HERE, "tar.js", mode="r"))
