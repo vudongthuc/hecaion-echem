@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import Dict, Optional, Tuple
 
 import numpy as np
-from scipy.optimize import least_squares
 
 F = 96485.332
 R_GAS = 8.314462
@@ -70,6 +69,7 @@ def butler_volmer_fit(E: np.ndarray, i: np.ndarray, E_eq: float, R_u: float = 0.
                       T: float = 298.15, symmetric: bool = False, E_range: Optional[Tuple[float, float]] = None,
                       fit_Ru: bool = False) -> Dict:
     """Fit i = i0[exp(αa f η) − exp(−αc f η)], η = E − E_eq − i·R_u (asinh-scaled residuals)."""
+    from scipy.optimize import least_squares
     E, i = np.asarray(E, float), np.asarray(i, float)
     m = np.isfinite(E) & np.isfinite(i)
     if E_range:

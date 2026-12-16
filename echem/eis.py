@@ -18,7 +18,6 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import least_squares
 
 ELEMENT_RE = re.compile(r"^(CPE|Wo|Ws|W|R|C|L)(\w*)$")
 ELEMENT_PARAMS = {"R": ["R"], "C": ["C"], "L": ["L"], "CPE": ["Q", "n"], "W": ["Aw"], "Wo": ["R", "T"],
@@ -224,6 +223,7 @@ def fit_circuit(circuit: Circuit, freq, z, p0, fixed: Optional[np.ndarray] = Non
                 weighting: str = "modulus", fmin: Optional[float] = None, fmax: Optional[float] = None,
                 multistart: bool = True) -> Dict:
     """Complex non-linear least squares in log-parameter space."""
+    from scipy.optimize import least_squares
     freq = np.asarray(freq, float)
     z = np.asarray(z, complex)
     sel = np.ones(len(freq), bool)

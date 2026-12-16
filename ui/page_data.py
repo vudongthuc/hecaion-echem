@@ -1,4 +1,5 @@
 import hashlib
+import sys
 
 import numpy as np
 import pandas as pd
@@ -108,9 +109,12 @@ def _import_section(kinds=None, tool=None):
     if not files:
         st.caption("Hỗ trợ: .csv .txt .tsv .dat .mpt (EC-Lab) .dta (Gamry) .xlsx/.xls (Neware, Landt, Arbin...). "
                    "Có thể thử với các file trong thư mục `sample_data/` của app.")
-        st.download_button("File đo mẫu (.zip)", common.sample_files_zip(), file_name="sample_data.zip",
-                           mime="application/zip", key="dl_samples", icon=":material/download:",
-                           help="Các file giống file xuất từ máy đo, để thử bước nhập dữ liệu.")
+        tip = "Các file giống file xuất từ máy đo, để thử bước nhập dữ liệu."
+        if sys.platform == "emscripten":  # browser version: a file of the website, not read into memory for the button
+            st.link_button("File đo mẫu (.zip)", "/sample_data.zip", icon=":material/download:", help=tip)
+        else:
+            st.download_button("File đo mẫu (.zip)", common.sample_files_zip(), file_name="sample_data.zip",
+                               mime="application/zip", key="dl_samples", icon=":material/download:", help=tip)
         return
 
     first = files[0]

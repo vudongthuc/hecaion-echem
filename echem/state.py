@@ -17,7 +17,6 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy.integrate import cumulative_trapezoid
 
 
 # --------------------------------------------------------------------------------------
@@ -79,6 +78,7 @@ def ocv_reference(q_mAh, voltage) -> Dict:
     """Pseudo-OCV of a slow discharge (Ha et al., Module 3, method 2). q_mAh: capacity discharged since the start of the
     discharge (increasing), voltage: the voltage at those points. Returns the SoC and SoE of each point (100 % at the
     start, 0 % at the end), the total capacity Q (mAh) and energy E (mWh) of the discharge."""
+    from scipy.integrate import cumulative_trapezoid
     q = np.asarray(q_mAh, float)
     v = np.asarray(voltage, float)
     ok = np.isfinite(q) & np.isfinite(v)
@@ -91,6 +91,7 @@ def ocv_reference(q_mAh, voltage) -> Dict:
 def ocv_points(soc, voltage) -> Dict:
     """OCV reference from relaxed points (Ha et al., Module 3, method 1): SoC (%) and voltage of each point. The SoE of
     the points follows from the energy of the OCV curve between them, 100 % at SoC 100 % and 0 % at SoC 0 %."""
+    from scipy.integrate import cumulative_trapezoid
     s = np.asarray(soc, float)
     v = np.asarray(voltage, float)
     order = np.argsort(s)

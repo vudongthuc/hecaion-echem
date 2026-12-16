@@ -10,7 +10,6 @@
 <meta property="og:title" content="Hecaion">
 <meta property="og:description" content="Analysis of electrochemical measurements, from raw instrument files to figures.">
 <meta property="og:url" content="https://hecaion.com/">
-<link rel="stylesheet" href="/stlite/stlite.css">
 <style>
   #wait { position: fixed; inset: 0; z-index: 9999999; display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 22px; background: #fff; color: #535353; transition: opacity .35s;
@@ -21,20 +20,28 @@
   #bar i { display: block; height: 100%; width: 3%; border-radius: 2px; background: #2FB4DC; transition: width .3s; }
   #note { min-height: 3em; max-width: 26rem; text-align: center; }
   #note a { color: #259FCC; }
+  #more { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 9999998; padding: 12px 18px;
+    border-radius: 10px; background: #14212b; color: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.28);
+    font: 14px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  #more div { height: 4px; margin-top: 8px; border-radius: 2px; background: rgba(255,255,255,.22); overflow: hidden; }
+  #more i { display: block; height: 100%; width: 0; background: #2FB4DC; transition: width .3s; }
   @media (prefers-color-scheme: dark) { #wait { background: #0e1117; color: #b8bcc4; } }
 </style>
 </head>
 <body>
 <div id="wait">
-  <img src="/hecaion_logo.svg" alt="Hecaion">
+  <img src="/*LOGO*/" alt="Hecaion">
   <div id="bar"><i></i></div>
   <div id="note">Loading…</div>
 </div>
 <div id="root"></div>
 <noscript><p>Hecaion needs JavaScript.</p></noscript>
+<script id="pack_worker" type="text/plain">/*PACK_WORKER*/</script>
 <script>
-  /* filled in by web/build.py: versions and sizes of the packs */
-  var PACKS = /*PACKS*/{}, PLOTS = /*PLOTS*/"";
+  /*TAR*/
+  /* filled in by web/build.py: names, sizes and modules of the packs */
+  var PACKS = /*PACKS*/{};
+  var HOSTS = [location.origin].concat(PACKS.hosts.filter(function (h) { return h !== location.origin && PACKS.hosts.includes(location.origin); }));
   var wait = document.getElementById("wait"), bar = document.querySelector("#bar i"), note = document.getElementById("note");
   function failed(why) {
     console.error(why);
@@ -49,63 +56,182 @@
   if (at.pathname.length > 1) at.pathname = at.pathname.replace(/\/+$/, "");
   if (at.href !== location.href) history.replaceState(null, "", at.href);
 
-  window.HECAION_QUERY = "?" + new URLSearchParams(PACKS).toString();
-  var loaded = null, slow = false, broken = false;
+  // Downloads, see pack_worker.js: two files, both asked for here, before anything else of the page. "page" is the
+  // interface, "app" Hecaion itself, "start" Python, "core" the libraries of the first page; a page with an analysis also
+  // needs "tools", "arrow" (tables) and "charts".
+  window.HECAION_LOAD = {};
+  var got = {}, packs = {}, hand = {}, slow = false, broken = false, ready = false, waiting = false;
+  var first = ["page", "app", "start", "core"];
+  if (/^\/(eis|tplus|cv|lsv|tafel|gcd|gitt|state)$/.test(at.pathname)) first.push("tools", "arrow", "charts");
+  var NativeWorker = window.Worker;
+  for (let k in PACKS.packs) packs[k] = new Promise(function (ok, no) { hand[k] = {ok: ok, no: no}; });
+  for (let k in packs) packs[k].catch(function () {});
+  (function () {
+    var code = URL.createObjectURL(new Blob([document.getElementById("pack_worker").textContent], {type: "text/javascript"}));
+    PACKS.files.forEach(function (file) {
+      var parts = Object.keys(PACKS.packs).filter(function (k) { return PACKS.packs[k].file === file; })
+        .map(function (k) { return Object.assign({name: k}, PACKS.packs[k]); });
+      var w = new NativeWorker(code);
+      var stop = function (why) { parts.forEach(function (p) { hand[p.name].no(new Error(why)); }); };
+      w.onmessage = function (e) {
+        var d = e.data;
+        if (d.log) window.HECAION_LOAD[file] = d.log;
+        if (d.name) { got[d.name] = d.got; show(); }
+        if (d.buffer) hand[d.name].ok(d.buffer);
+        if (d.error) stop(d.error);
+        if (d.gone) {  // this page is a kept copy of an earlier version
+          if (!ready && window.caches && !sessionStorage.getItem("again")) {
+            sessionStorage.setItem("again", "1");
+            caches.delete("hecaion-page").then(function () { location.reload(); });
+          } else stop("gone");
+        }
+      };
+      w.onerror = function (e) { stop(e.message || file); };
+      w.postMessage({file: file, parts: parts, hosts: HOSTS, begin: 1});
+    });
+  })();
+  function want(name) { return packs[name]; }
+  function sum(names, of) { return names.reduce(function (n, k) { return n + of(k); }, 0); }
+  function size(k) { return PACKS.packs[k].size; }
+  function mb(n) { return (n / 1e6).toFixed(n < 9.95e6 ? 1 : 0); }
   function show() {
-    if (loaded) bar.style.width = 3 + 77 * Math.min(1, loaded.got / loaded.all) + "%";
-    if (!slow || !loaded || broken || wait.className) return;
-    var mb = function (n) { return Math.round(n / 1e6); };
-    note.textContent = loaded.got < loaded.all
-      ? "Loading " + mb(loaded.got) + " of " + mb(loaded.all) + " MB. This is needed only on the first visit." : "Starting…";
+    if (!bar) return;
+    var now = sum(first, function (k) { return got[k] || 0; }), all = sum(first, size);
+    if (!ready) bar.style.width = 3 + 77 * Math.min(1, now / all) + "%";
+    if (slow && !broken && !wait.className) note.textContent = now < all
+      ? "Loading " + mb(now) + " of " + mb(all) + " MB. This is needed only on the first visit." : "Starting…";
+    if (typeof waiting === "string" && more) {  // fetched by the app's worker itself: it cannot tell how far it is
+      more.firstChild.textContent = "Loading " + ({samples: "the example data", export: "the figure export"}[waiting] || "one more part") +
+        ": " + mb(size(waiting)) + " MB (first visit only)";
+      more.lastChild.style.display = "none";
+    } else if (waiting && more) {
+      more.lastChild.style.display = "";
+      var t = ["tools", "arrow"];
+      now = sum(t, function (k) { return got[k] || 0; }); all = sum(t, size);
+      more.firstChild.textContent = now < all ? "Loading the analysis tools: " + mb(now) + " of " + mb(all) + " MB (first visit only)"
+        : "Starting the analysis tools…";
+      more.lastChild.firstChild.style.width = 100 * now / all + "%";
+    }
   }
-  setTimeout(function () { slow = true; show(); }, 2500);
+  setTimeout(function () { slow = true; show(); }, 1500);
 
-  // the app's worker tells how far the download is, and when the start failed
-  window.Worker = class extends Worker {
+  // a page waits for its tools
+  var more = null;
+  function tell(on) {
+    waiting = on;
+    if (on && !more) {
+      more = document.createElement("div");
+      more.id = "more";
+      more.setAttribute("role", "status");
+      more.innerHTML = "<span></span><div><i></i></div>";
+      document.body.append(more);
+    }
+    if (more) more.style.display = on ? "" : "none";
+    show();
+  }
+
+  // the app's own worker: its code is in the pack "page"; it gets the other packs from here
+  var app = null, appReady = new Promise(function (ok) { app = ok; });
+  function give(name) {
+    return Promise.all([want(name), appReady]).then(function (r) {
+      r[1].postMessage({type: "hecaion:pack", name: name, buffer: r[0], packed: !PACKS.packs[name].keep}, [r[0]]);
+    }, function (e) {
+      console.error(e);
+      appReady.then(function (w) { w.postMessage({type: "hecaion:pack", name: name, error: String(e)}); });
+      if (first.includes(name)) failed(e);
+    });
+  }
+  // the interface waits for these two where it uses them (see build.py)
+  var arrowBytes = null;
+  window.HECAION_ARROW = new Promise(function (ok) { arrowBytes = ok; });
+  window.HECAION_ARROW_OK = function () { appReady.then(function (w) { w.postMessage({type: "hecaion:arrow"}); }); };
+  var lazy = null;
+  window.HECAION_CHARTS = function (file) {
+    lazy = lazy || want("charts").then(function (b) {
+      var m = {};
+      for (var f of __tar(b)) m[f[0]] = URL.createObjectURL(new Blob([f[1]], {type: "text/javascript"}));
+      return m;
+    });
+    return lazy.then(function (m) { return m[file]; });
+  };
+  ["app", "start", "core", "tools", "samples", "export", "rest"].forEach(give);
+  want("arrow").then(arrowBytes, function (e) { console.error(e); HECAION_ARROW_OK(); });
+
+  window.Worker = class extends NativeWorker {
     constructor(url, opt) {
-      super(url, opt);
+      var own = String(url).includes("/stlite/worker.js");
+      super(own ? window.HECAION_APP : url, opt);
+      if (!own) return;
       window.HECAION_WORKER = this;
       this.addEventListener("error", function (e) { failed(e.message); });
       this.addEventListener("message", function (e) {
         var d = e.data || {};
-        if (d.type === "hecaion:progress") { loaded = d.data; show(); }
-        else if (d.type === "event:loadProgress" && loaded && loaded.got >= loaded.all) bar.style.width = "85%";
+        if (d.type === "hecaion:waiting") tell(d.data);
+        else if (d.type === "event:loadProgress" && !ready && bar.style.width === "80%") bar.style.width = "85%";
         else if (d.type === "event:loadFinished") bar.style.width = "95%";
         else if (d.type === "event:loadError") failed(d.data && d.data.error);
         else if (d.type === "hecaion:timing") window.HECAION_TIMING = d.data;
       });
+      app(this);
     }
   };
   new MutationObserver(function (_, seen) {
     if (!document.querySelector(".st-key-ele_bar, .ele-eyebrow")) return;
     seen.disconnect();
+    ready = true;
     bar.style.width = "100%";
     wait.className = "done";
     window.HECAION_READY = Math.round(performance.now());
     setTimeout(function () { wait.remove(); }, 600);
-    // have the script that draws the charts at hand before it is needed, and after it the pack for exported figures
-    var plots = document.createElement("link");
-    plots.rel = "modulepreload";
-    plots.href = "/stlite/" + PLOTS;
-    var then = function () {
-      then = function () {};
-      setTimeout(function () { fetch("/pack/export.bin?v=" + PACKS.export, {priority: "low"}).catch(function () {}); }, 3000);
-    };
-    plots.onload = plots.onerror = function () { then(); };
-    setTimeout(function () { then(); }, 60000);
-    document.head.append(plots);
+    sessionStorage.removeItem("again");
+    if (navigator.serviceWorker) navigator.serviceWorker.register("/sw.js").catch(function () {});
+    Promise.all(Object.keys(packs).map(want)).then(function () {  // packs of earlier versions
+      if (!window.caches) return;
+      var now = Object.values(PACKS.packs).map(function (p) { return HOSTS[0] + "/pack/" + p.sha; });
+      return caches.open("hecaion").then(function (c) {
+        return c.keys().then(function (all) { all.forEach(function (r) { if (!now.includes(r.url.split("?")[0])) c.delete(r); }); });
+      });
+    }).catch(function () {});
   }).observe(document.body, {childList: true, subtree: true});
-</script>
-<script type="module">
-  import("/stlite/stlite.js?v=" + PACKS.page).then(function (lite) {
-    lite.mount({
+
+  // the interface: modules from memory, found by name through an import map
+  window.HECAION_BASE = location.origin + "/stlite/";
+  want("page").then(function (b) {
+    var map = {}, files = new Map(__tar(b)), css = files.get("stlite.css");
+    files.delete("stlite.css");
+    css = new TextDecoder().decode(css).replace(/url\(["']?\.\/(assets\/[\w.-]+)["']?\)/g, function (_, f) {
+      return "url(" + (files.has(f) ? URL.createObjectURL(new Blob([files.get(f)], {type: "font/woff2"})) : HECAION_BASE + f) + ")";
+    });
+    var style = document.createElement("style");
+    style.textContent = css;
+    document.head.prepend(style);
+    PACKS.left.forEach(function (f) { map["hecaion/" + f] = HECAION_BASE + f; });  // parts the app does not use
+    for (var f of files) {
+      if (!f[0].endsWith(".js")) continue;
+      var own = f[0] === "worker.js", text = own ? ["const HECAION_LIST = " +
+        JSON.stringify({packs: PACKS.packs, hosts: HOSTS, origin: location.origin}) + ";\n", f[1]] : [f[1]];
+      var u = URL.createObjectURL(new Blob(text, {type: "text/javascript"}));
+      if (own) window.HECAION_APP = u; else map["hecaion/" + f[0]] = u;
+    }
+    var m = document.createElement("script");
+    m.type = "importmap";
+    m.textContent = JSON.stringify({imports: map});
+    document.head.append(m);
+    var go = document.createElement("script");
+    go.type = "module";
+    go.textContent = 'import { mount } from "hecaion/stlite.js"; window.HECAION_GO(mount);';
+    go.onerror = function () { failed("interface"); };
+    document.head.append(go);
+  }).catch(failed);
+  window.HECAION_GO = function (mount) {
+    mount({
       entrypoint: "app.py",
       pyodideUrl: location.origin + "/pyodide/pyodide.mjs",
       disableProgressToasts: true,
       streamlitConfig: {"client.toolbarMode": "viewer", "server.allowRunOnSave": false,
                         "global.disableWidgetStateDuplicationWarning": true},
     }, document.getElementById("root"));
-  }).catch(failed);
+  };
 </script>
 </body>
 </html>

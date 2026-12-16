@@ -14,8 +14,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import nnls
-from scipy.signal import find_peaks
 
 _trapz = getattr(np, "trapezoid", None) or np.trapz
 
@@ -77,6 +75,7 @@ def compute_drt(freq, z_re, z_im, lam: float = 1e-3, tau_m: Optional[np.ndarray]
     frequency these come from the cables and the instrument; their real part often falls as the frequency rises,
     which R_inf + jωL + γ cannot reproduce, and fitting them pushes R_inf down to 0. include_L still corrects the
     smaller inductive shift of the points that are kept. n_dropped in the result says how many were left out."""
+    from scipy.optimize import nnls
     freq = np.asarray(freq, float)
     z = np.asarray(z_re, float) + 1j * np.asarray(z_im, float)
     order = np.argsort(freq)[::-1]
@@ -140,6 +139,7 @@ def compute_drt(freq, z_re, z_im, lam: float = 1e-3, tau_m: Optional[np.ndarray]
 
 def find_drt_peaks(tau: np.ndarray, gamma: np.ndarray, prominence: float = 0.03) -> pd.DataFrame:
     """Peaks of γ with resistance from integration between neighbouring minima."""
+    from scipy.signal import find_peaks
     y = np.log(tau)
     gmax = np.max(gamma) if len(gamma) else 0
     if gmax <= 0:

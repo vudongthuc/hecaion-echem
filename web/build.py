@@ -9,8 +9,14 @@ Streamlit 1.50). hecaion.com serves the folder this script writes.
                                 after `git push origin site` the web host takes the new version by itself
   python3 web/build.py packs    rebuild the library packs (only when a library changes), see make_packs.html
 
-The web host must be connected to the branch "site", never to "main". After a change of the app only two files differ:
-index.html and pack/app.bin.
+The web host must be connected to the branch "site", never to "main".
+
+What a visitor downloads is cut into packs (LZMA), in the order in which they are needed, so that the first page shows
+after about 13 MB and the rest comes in the background. They lie one after the other in two files (folder pack/, a new name
+for every new content): see FILES and TIERS below, pack_worker.js (downloads), worker_head.js and speedups.py (a module
+whose pack has not come yet) and sw.js (the start page when the web host does not answer). web/modules.txt lists the library
+files the first page ("core") and the analyses ("tools") load, as recorded in the browser; a file in neither list goes to
+the pack "rest" and still works, only later.
 web/vendor/ holds the runtime and the packs (about 100 MB, not in Git): stlite 1.1.0 (Apache-2.0), Pyodide 0.28.2
 (MPL-2.0), Liberation and Carlito fonts (OFL).
 """
@@ -20,6 +26,7 @@ import hashlib
 import http.server
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -33,8 +40,16 @@ ROOT = os.path.dirname(HERE)
 VENDOR = os.path.join(HERE, "vendor")
 OUT = os.path.join(ROOT, "public_release", "hecaion.com")
 APP = ("app.py", "ui", "echem", "assets", "sample_data")
-PYODIDE = ("pyodide.mjs", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json",
-           "libopenblas-0.3.26.zip")
+PYODIDE = ("pyodide.mjs", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json")
+HOSTS = ["https://hecaion.com", "https://www.hecaion.com"]  # two names of the same website
+SITE = "lib/python3.13/site-packages/"
+# scripts for charts, tables and number fields with a calendar: after the first page
+CHARTS = ("index-CECyqIrl-C4oeFZfg.js", "index-8B5BiglZ-Cq8kohhv.js", "index-DQpSdbfe-BtE5M398.js", "timepicker-Buj3NwSV-Bji7_6Y4.js")
+# the downloads and the order of the packs in them: what changes with the app, and what stays as long as the libraries do
+FILES = (("app", ("page", "app")), ("lib", ("start", "core", "tools", "arrow", "charts", "samples", "export", "rest")))
+# the letters and icons of the app's design
+FONTS = [f + ".woff2" for f in ("0462f03bdf9d9e26", "f28c23acad0b6d75", "eae34984b3dc1874", "5916a24fa3ab2b17", "b4230e7e83f57db8",
+                                "a804e71d97445f8d", "512f7db3dabc21be", "73f43276a79ab4fb")]
 PAGES = "data|about|eis|tplus|cv|lsv|tafel|gcd|gitt|state"
 
 
@@ -57,15 +72,23 @@ def once(text, old, new):
 
 
 def pack(files) -> bytes:
-    """Gzipped tar of (name, bytes), the same bytes for the same content."""
+    """Tar of (name, bytes), the same bytes for the same content."""
     buf = io.BytesIO()
-    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as gz, \
-            tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for name, data in files:
             ti = tarfile.TarInfo(name)
             ti.size = len(data)
             tar.addfile(ti, io.BytesIO(data))
     return buf.getvalue()
+
+
+def squeeze(raw: bytes) -> bytes:
+    """What lzma.js reads. The results are kept in web/vendor/lzma/, as this takes a minute."""
+    keep = os.path.join(VENDOR, "lzma", hashlib.sha256(raw).hexdigest()[:24])
+    if not os.path.exists(keep):
+        write(lzma.compress(raw, format=lzma.FORMAT_RAW, filters=[
+            {"id": lzma.FILTER_LZMA1, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": 1 << 26, "lc": 3, "lp": 0, "pb": 2}]), keep)
+    return read(keep)
 
 
 def clean_mpt(data: bytes) -> bytes:
@@ -74,7 +97,7 @@ def clean_mpt(data: bytes) -> bytes:
     return re.sub(rb"(?m)^((?:Run on channel|Device) : [^\r\n]*\(SN )[^)\r\n]*\)", rb"\1removed)", data)
 
 
-def app_pack() -> bytes:
+def app_files() -> dict:
     names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z", *APP], cwd=ROOT).decode()
     names = sorted(n for n in names.split("\0") if n and os.path.exists(os.path.join(ROOT, n)))
     files = {n: clean_mpt(read(ROOT, n)) if n.endswith(".mpt") else read(ROOT, n) for n in names}
@@ -82,7 +105,7 @@ def app_pack() -> bytes:
     if b"import hecaion_web" not in files["app.py"]:
         raise SystemExit("app.py: no place for the speed-ups")
     files["hecaion_web.py"] = read(HERE, "speedups.py")
-    return pack([("home/pyodide/" + n, data) for n, data in sorted(files.items())])
+    return files
 
 
 def runtime():
@@ -90,7 +113,8 @@ def runtime():
     js = read(VENDOR, "stlite", "index-oObf_K8p.js", mode="r")
     m = re.search(r'"data:(?:text|application)/javascript;base64,([A-Za-z0-9+/=]+)"', js)
     worker = base64.b64decode(m.group(1)).decode("utf-8")
-    js = js[:m.start()] + '"worker.js" + (window.HECAION_QUERY || "")' + js[m.end():]
+    js = js[:m.start()] + '"worker.js"' + js[m.end():]
+    js = once(js, "\n__wbg_init();", "\n__wbg_init(window.HECAION_ARROW).then(window.HECAION_ARROW_OK, window.HECAION_ARROW_OK);")
     js = once(js, "g.basePath ?? window.location.pathname", 'g.basePath ?? "/"')  # pages open at their own address
     js = once(js, "this.handleWebSocketMessage?.(k);",
               "for (const part of Array.isArray(k) ? k : [k]) this.handleWebSocketMessage?.(part);")  # see worker_head.js
@@ -110,13 +134,13 @@ def runtime():
     a = worker.index('await n.loadPackage("micropip");')
     b = worker.index("await n.runPythonAsync(`\nimport importlib\nimportlib.invalidate_caches()")
     worker = worker[:a] + (
-        'i("Unpacking.");const __b=n.loadPackage("libopenblas",{messageCallback:()=>{}});__untar(n.FS,await __packs.site,"");'
-        '__untar(n.FS,await __packs.app,"");console.debug("unpacked");await __b;const v=null;') + worker[b:]
+        'i("Unpacking.");__untar(n.FS,await __packs.core,"");__untar(n.FS,await __packs.app,"");__ready(n.FS);console.debug("unpacked");const v=null;') + worker[b:]
     worker = once(worker, 'c({type:"event:loadFinished"})',
                   'c({type:"event:loadFinished"}),self.postMessage({type:"hecaion:timing",data:__log})')
     worker = once(worker, "await import(m)", '(await __packs.start,await import(__script("pyodide.mjs")))')
     worker = re.sub(r"//# sourceMappingURL=.*", "", worker)
-    return js, read(HERE, "worker_head.js", mode="r") + worker, stand_in
+    head = "".join(read(HERE, f, mode="r") for f in ("worker_head.js", "lzma.js", "tar.js"))
+    return js, head + worker, stand_in
 
 
 def scheduler(js: str) -> str:
@@ -130,25 +154,95 @@ def scheduler(js: str) -> str:
                 'q.push(t);q.channel.port2.postMessage("")}')
 
 
-def start_pack() -> bytes:
-    """Pyodide itself, see worker_head.js."""
+def start_files() -> dict:
+    """Pyodide itself, see worker_head.js. The standard library is a zip; stored, it packs better with the others."""
     files = {f: read(VENDOR, "pyodide", f) for f in PYODIDE}
     files["pyodide.asm.js"] = scheduler(files["pyodide.asm.js"].decode("utf-8")).encode("utf-8")
-    return pack(files.items())
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(files["python_stdlib.zip"])) as old, zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as new:
+        for i in sorted(old.infolist(), key=lambda i: i.filename):
+            new.writestr(zipfile.ZipInfo(i.filename, (2025, 1, 1, 0, 0, 0)), old.read(i))
+    files["python_stdlib.zip"] = buf.getvalue()
+    return files
 
 
-def site_pack(stand_in) -> bytes:
-    """The library pack plus Streamlit (stlite's compiled wheel) and its browser glue."""
-    files = []
+def library_files(stand_in) -> dict:
+    """The libraries plus Streamlit (stlite's compiled wheel) and its browser glue."""
     with tarfile.open(os.path.join(VENDOR, "site.tar.gz")) as tar:
-        files += [(m.name, tar.extractfile(m).read()) for m in tar.getmembers()]
-    sp = "lib/python3.13/site-packages/"
+        files = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
     for wh in ("streamlit-1.50.0-cp313-none-any.whl", "stlite_lib-0.1.0-py3-none-any.whl"):
         with zipfile.ZipFile(os.path.join(VENDOR, "stlite", "wheels", wh)) as z:
-            files += [(sp + f, z.read(f)) for f in z.namelist() if not f.endswith("/")]
-    files.append((sp + "pyarrow/__init__.py", stand_in.encode("utf-8")))
-    files.append((sp + "pyarrow-0.0.1.dist-info/METADATA", b"Metadata-Version: 2.1\nName: pyarrow\nVersion: 0.0.1\n"))
-    return pack(files)
+            files.update({SITE + f: z.read(f) for f in z.namelist() if not f.endswith("/")})
+    files[SITE + "pyarrow/__init__.py"] = stand_in.encode("utf-8")
+    files[SITE + "pyarrow-0.0.1.dist-info/METADATA"] = b"Metadata-Version: 2.1\nName: pyarrow\nVersion: 0.0.1\n"
+    return files
+
+
+def module(name):
+    """lib/…/site-packages/scipy/signal/__init__.pyc → scipy.signal; None for a file that is no module."""
+    m = re.fullmatch(re.escape(SITE) + r"([\w/]+?)(?:\.pyc?|(?:\.cpython-[\w-]+)?\.so)", name)
+    return re.sub(r"\.__init__$", "", m.group(1).replace("/", ".")) if m else None
+
+
+def python_packs(stand_in) -> dict:
+    """TIERS: app, core, tools, samples, rest, export (see worker_head.js)."""
+    used = {}
+    for line in read(HERE, "modules.txt", mode="r").split("\n"):
+        if line and not line.startswith("#"):
+            tier, name = line.split(" ", 1)
+            used[SITE + name] = tier
+    packs = {k: {} for k in ("app", "core", "tools", "samples", "export", "rest")}
+    for n, data in library_files(stand_in).items():
+        scipy = n.startswith(SITE + "scipy/")
+        if module(n) is None:  # data of a package stay with it
+            tier = "tools" if scipy else "core"
+        else:
+            tier = used.get(n, "rest")
+        packs[tier][n] = data
+    with zipfile.ZipFile(os.path.join(VENDOR, "pyodide", "libopenblas-0.3.26.zip")) as z:
+        packs["tools"]["usr/lib/libopenblas.so"] = z.read("libopenblas.so")  # where Python's loader looks for it
+    with tarfile.open(os.path.join(VENDOR, "export.tar.gz")) as tar:
+        packs["export"] = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+    for n, data in app_files().items():
+        packs["samples" if n.startswith("sample_data/") else "app"]["home/pyodide/" + n] = data
+    late = {k: sorted(m for m in map(module, packs[k]) if m) for k in ("tools", "rest", "export")}
+    packs["app"]["home/pyodide/hecaion_packs.json"] = json.dumps(late).encode("utf-8")
+    return packs
+
+
+def interface(js):
+    """The page's modules: (pack "page", pack "charts", files left on the web host). They import each other by name
+    (hecaion/…, see the import map in index.html) as the packed ones live in memory, without an address."""
+    folder = os.path.join(VENDOR, "stlite")
+    files = {f: js if f == "index-oObf_K8p.js" else read(folder, f, mode="r") for f in sorted(os.listdir(folder))
+             if f.endswith(".js")}
+    for f, text in files.items():
+        text = re.sub(r"//# sourceMappingURL=.*", "", text)
+        for g in re.findall(r"""["']\./([\w.-]+\.js)["']""", text):
+            if g in files:
+                text = text.replace(f'"./{g}"', f'"hecaion/{g}"').replace(f"'./{g}'", f"'hecaion/{g}'")
+        files[f] = text.replace("import.meta.url", "window.HECAION_BASE")
+        if "import.meta" in files[f]:
+            raise SystemExit(f + ": import.meta")
+    late = [f for f in files if f in CHARTS]
+    if len(late) != len(CHARTS) or "plotly-logomark" not in files[CHARTS[0]]:
+        raise SystemExit("scripts of charts and tables: the runtime has changed")
+    page, charts, left = {}, {}, {}
+    for f, text in files.items():
+        if f in late:
+            charts[f] = text
+            names = []
+            for part in re.findall(r"(?m)^export\s*\{([^}]*)\}", text):
+                names += [x.strip().split(" as ")[-1].strip() for x in part.split(",") if x.strip()]
+            if not names or re.search(r"(?m)^export\s+(?!\{)", text):
+                raise SystemExit(f + ": exports")
+            page[f] = (f'const m = await import(await window.HECAION_CHARTS("{f}"));\n'
+                       + "".join(f"export default m.default;\n" if x == "default" else f"export const {x} = m.{x};\n" for x in names))
+        elif len(text) < 80000 or f == "index-oObf_K8p.js":
+            page[f] = text
+        else:
+            left[f] = text
+    return page, charts, left
 
 
 HTACCESS = f"""# written by web/build.py
@@ -169,10 +263,15 @@ RewriteRule ^({PAGES})/?$ index.html [L]
 AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json application/wasm image/svg+xml
 </IfModule>
 <IfModule mod_headers.c>
+# the packs are fetched from hecaion.com or www.hecaion.com, whichever answers
+<FilesMatch "\\.bin$">
+Header set Access-Control-Allow-Origin "*"
+Header set Access-Control-Allow-Headers "Range"
+</FilesMatch>
 <FilesMatch "\\.(js|mjs|css|wasm|bin|woff2|zip|json)$">
 Header set Cache-Control "public, max-age=31536000, immutable"
 </FilesMatch>
-<FilesMatch "\\.html$">
+<FilesMatch "(\\.html|^sw\\.js)$">
 Header set Cache-Control "no-cache"
 </FilesMatch>
 </IfModule>
@@ -187,39 +286,48 @@ STUB = """<!DOCTYPE html>
 
 def build():
     js, worker, stand_in = runtime()
+    page, charts, left = interface(js)
+    page["worker.js"] = worker
     if os.path.isdir(OUT):
         shutil.rmtree(OUT)
     shutil.copytree(os.path.join(VENDOR, "stlite"), os.path.join(OUT, "stlite"),
-                    ignore=shutil.ignore_patterns("wheels", "*.map"))
-    # browsers keep these files for a year, so a changed file gets a new name
-    main = "main-" + hashlib.sha256(js.encode("utf-8")).hexdigest()[:10] + ".js"
-    os.remove(os.path.join(OUT, "stlite", "index-oObf_K8p.js"))
-    write(js, OUT, "stlite", main)
-    for f in os.listdir(os.path.join(OUT, "stlite")):
-        if f.endswith(".js"):
-            text = read(OUT, "stlite", f, mode="r")
-            if "index-oObf_K8p.js" in text:
-                write(text.replace("index-oObf_K8p.js", main), OUT, "stlite", f)
-    write(worker, OUT, "stlite", "worker.js")
-    packs = {"start": start_pack(), "site": site_pack(stand_in), "app": app_pack(), "export": read(VENDOR, "export.tar.gz")}
-    info = {"page": main[5:-3], "worker": hashlib.sha256(worker.encode("utf-8")).hexdigest()[:10]}
-    for k, data in packs.items():
-        write(data, OUT, "pack", k + ".bin")
-        info[k] = hashlib.sha256(data).hexdigest()[:10]
-        info[k + "_size"] = len(data)
-    index = once(read(HERE, "index.html", mode="r"), "/*PACKS*/{}", json.dumps(info))
-    plots = [f for f in os.listdir(os.path.join(OUT, "stlite"))
-             if f.startswith("index-") and b"plotly-logomark" in read(OUT, "stlite", f)]
-    if len(plots) != 1:
-        raise SystemExit(f"script of the charts: found {plots}")
-    index = once(index, '/*PLOTS*/""', json.dumps(plots[0]))
+                    ignore=shutil.ignore_patterns("wheels", "*.map", "*.js", "*.d.ts", "*.wasm"))
+    for f, text in left.items():
+        write(text, OUT, "stlite", f)
+    parts = {f: t.encode("utf-8") for f, t in page.items()}
+    parts["stlite.css"] = read(VENDOR, "stlite", "stlite.css")
+    parts.update({"assets/" + f: read(VENDOR, "stlite", "assets", f) for f in FONTS})
+    raw = {"page": pack(sorted(parts.items())),
+           "charts": pack(sorted((f, t.encode("utf-8")) for f, t in charts.items())),
+           "arrow": read(VENDOR, "stlite", "assets", "1b1a876c211e4f13.wasm"), "start": pack(sorted(start_files().items()))}
+    raw.update({k: pack(sorted(files.items())) for k, files in python_packs(stand_in).items()})
+    info, names = {}, []
+    for name, parts in FILES:
+        small = [squeeze(raw[k]) for k in parts]
+        file = f"{name}-{hashlib.sha256(b''.join(small)).hexdigest()[:10]}.bin"
+        write(b"".join(small), OUT, "pack", file)
+        names.append(file)
+        for i, k in enumerate(parts):
+            info[k] = {"file": file, "from": sum(map(len, small[:i])), "size": len(small[i]), "raw": len(raw[k]),
+                       "sha": hashlib.sha256(small[i]).hexdigest()[:32], "keep": k not in ("samples", "export", "rest")}
+    lists = {"packs": info, "hosts": HOSTS}
+    index = read(HERE, "index.html", mode="r")
+    index = once(index, "/*PACKS*/{}", json.dumps({**lists, "files": names, "left": sorted(left)}))
+    index = once(index, "/*PACK_WORKER*/", read(HERE, "lzma.js", mode="r") + read(HERE, "pack_worker.js", mode="r"))
+    index = once(index, "/*LOGO*/", "data:image/svg+xml;base64," + base64.b64encode(read(ROOT, "assets", "hecaion_logo.svg")).decode())
+    index = once(index, "/*TAR*/", read(HERE, "tar.js", mode="r"))
     write(index, OUT, "index.html")
+    write(read(HERE, "sw.js", mode="r").replace("PAGES", PAGES), OUT, "sw.js")
     write(HTACCESS, OUT, ".htaccess")
     for page in PAGES.split("|"):  # the same for a web host without .htaccess; these files never change
         write(STUB.replace("PAGE", page), OUT, page, "index.html")
     write(read(HERE, "LICENSES.txt"), OUT, "LICENSES.txt")
     for f in ("hecaion_logo.svg", "hecaion_icon.svg"):
         write(read(ROOT, "assets", f), OUT, f)
+    with zipfile.ZipFile(os.path.join(OUT, "sample_data.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        for n, data in sorted(app_files().items()):
+            if n.startswith("sample_data/"):
+                z.writestr(zipfile.ZipInfo(n, (2025, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
     zp = os.path.join(os.path.dirname(OUT), "hecaion-web.zip")
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         for r, ds, fs in os.walk(OUT):
@@ -230,7 +338,7 @@ def build():
                 p = os.path.join(r, f)
                 z.write(p, os.path.relpath(p, OUT))
     size = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(OUT) for f in fs)
-    print(f"{OUT}: {size / 1e6:.0f} MB; packs " + ", ".join(f"{k} {len(v) / 1e6:.1f} MB" for k, v in packs.items())
+    print(f"{OUT}: {size / 1e6:.0f} MB; packs " + ", ".join(f"{k} {v['size'] / 1e6:.1f} MB" for k, v in info.items())
           + f"; {zp}: {os.path.getsize(zp) / 1e6:.0f} MB")
 
 

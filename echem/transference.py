@@ -16,7 +16,6 @@ from __future__ import annotations
 from typing import Dict
 
 import numpy as np
-from scipy.optimize import curve_fit
 
 
 def bruce_vincent(dV: float, I0: float, Iss: float, R0: float, Rss: float) -> float:
@@ -38,6 +37,7 @@ def extract_currents(t: np.ndarray, I: np.ndarray, ss_fraction: float = 0.1, fit
     I0: first point, largest |I| among the first points, or a bi-exponential fit extrapolated to t = 0.
     Iss: mean of the last ss_fraction of the data, or the asymptote of the bi-exponential fit.
     """
+    from scipy.optimize import curve_fit
     t = np.asarray(t, float)
     I = np.asarray(I, float)
     sgn = np.sign(np.nanmean(I)) or 1.0

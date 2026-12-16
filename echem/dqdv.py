@@ -5,7 +5,6 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from scipy.signal import find_peaks, savgol_filter
 
 
 def _cut_cv(q: np.ndarray, v: np.ndarray, state: int, tol: float = 5e-4):
@@ -26,6 +25,7 @@ def dqdv(q: np.ndarray, v: np.ndarray, state: int, dv: float = 0.005, smooth: in
     q, v : capacity (any unit) and voltage of ONE charge (state=+1) or discharge (state=-1) curve.
     Returns dict(V, dqdv, Q) where V is the bin centre.
     """
+    from scipy.signal import savgol_filter
     q = np.asarray(q, float)
     v = np.asarray(v, float)
     m = np.isfinite(q) & np.isfinite(v)
@@ -71,6 +71,7 @@ def dqdv(q: np.ndarray, v: np.ndarray, state: int, dv: float = 0.005, smooth: in
 
 
 def dvdq(q: np.ndarray, v: np.ndarray, dq_step: Optional[float] = None, smooth: int = 7, polyorder: int = 2) -> Dict:
+    from scipy.signal import savgol_filter
     q = np.asarray(q, float)
     v = np.asarray(v, float)
     order = np.argsort(q)
@@ -90,6 +91,7 @@ def dvdq(q: np.ndarray, v: np.ndarray, dq_step: Optional[float] = None, smooth: 
 
 def dqdv_peaks(V: np.ndarray, y: np.ndarray, prominence: float = 0.05, v_min: Optional[float] = None,
                v_max: Optional[float] = None) -> pd.DataFrame:
+    from scipy.signal import find_peaks
     V, y = np.asarray(V), np.asarray(y)
     if len(y) == 0:
         return pd.DataFrame(columns=["V đỉnh (V)", "dQ/dV"])

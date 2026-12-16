@@ -14,7 +14,6 @@ from __future__ import annotations
 import html
 import io
 import re
-import sys
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -719,30 +718,6 @@ def _usable_font(family: str) -> str:
 # --------------------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------------------
-def _need_matplotlib():
-    """The browser version of the app (folder web/) starts without Matplotlib: it is in a pack of its own, unpacked
-    when the first file is made. Everywhere else Matplotlib is simply installed."""
-    if sys.platform != "emscripten":
-        return
-    import importlib
-    import importlib.util
-    if importlib.util.find_spec("matplotlib"):
-        return
-    import tarfile
-
-    import js
-    req = js.XMLHttpRequest.new()
-    version = js.URLSearchParams.new(js.location.search).get("export") or ""
-    req.open("GET", js.URL.new(f"../pack/export.bin?v={version}", js.location.href).href, False)
-    req.responseType = "arraybuffer"
-    req.send()
-    if req.status != 200:
-        raise RuntimeError(f"export.bin: {req.status}")
-    with tarfile.open(fileobj=io.BytesIO(req.response.to_bytes()), mode="r:*") as tar:
-        tar.extractall("/")
-    importlib.invalidate_caches()
-
-
 def render(fig, fmt: str = "svg", width_px: int = 800, height_px: int = 600,
            frame_px: Optional[Tuple[float, float]] = None, snap: Optional[Dict] = None,
            hidden_ticks: Optional[List[Dict]] = None) -> bytes:
@@ -752,7 +727,6 @@ def render(fig, fmt: str = "svg", width_px: int = 800, height_px: int = 600,
     that the frame in the file has this size whatever the labels need. snap: the plot as drawn on the page
     (ui/components/figsize: axis ranges, tick values, tick labels). hidden_ticks: tick marks the user removed
     ({"ax": "xaxis", "val": 0.5, "minor": False}); their numbers stay."""
-    _need_matplotlib()
     import matplotlib
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure

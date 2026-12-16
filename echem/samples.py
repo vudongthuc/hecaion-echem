@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import os
+import sys
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -37,8 +38,16 @@ TPLUS_FILES = [("EIS trước.txt", "Mẫu EIS trước", "EIS", "tplus_before")
                ("CA.txt", "Mẫu CA", "CA", "tplus")]
 
 
+def _need_files():
+    """The browser version of the app (folder web/) starts without the example files."""
+    if sys.platform == "emscripten":
+        import hecaion_web
+        hecaion_web.need("samples")
+
+
 def read_measured(path: str, kind: str) -> Tuple[pd.DataFrame, Optional[float]]:
     """Read an instrument file like the import page does. Returns (standard table, start time of the measurement)."""
+    _need_files()
     with open(path, "rb") as fh:
         raw = fh.read()
     df, _ = eio.read_any(os.path.basename(path), raw)
@@ -51,6 +60,7 @@ def read_measured(path: str, kind: str) -> Tuple[pd.DataFrame, Optional[float]]:
 def drt_series() -> List[Dict]:
     """EIS of one cell at each voltage step of a charge 2.8 → 4.7 V and the discharge back to 2.8 V, in
     measurement order (labels 2.8 … 4.7 … 2.8 V)."""
+    _need_files()
     out = []
     for p in glob.glob(os.path.join(DRT_DIR, "*.txt")):
         df, t0 = read_measured(p, "EIS")

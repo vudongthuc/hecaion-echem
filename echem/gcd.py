@@ -5,7 +5,6 @@ from typing import Dict, Optional
 
 import numpy as np
 import pandas as pd
-from scipy.integrate import cumulative_trapezoid
 
 STATE_NAME = {1: "Sạc", -1: "Xả", 0: "Nghỉ"}
 
@@ -13,6 +12,7 @@ STATE_NAME = {1: "Sạc", -1: "Xả", 0: "Nghỉ"}
 def segment_gcd(df: pd.DataFrame, pos_is_charge: bool = True, thr_frac: float = 0.005,
                 use_capacity_col: bool = False, use_cycle_col: bool = True, min_points: int = 3) -> pd.DataFrame:
     """Add columns: state (+1 charge, -1 discharge, 0 rest), seg, cycle_auto, q_mAh (within segment)."""
+    from scipy.integrate import cumulative_trapezoid
     d = df.copy().reset_index(drop=True)
     I = d["current"].to_numpy(float) * (1 if pos_is_charge else -1)
     thr = thr_frac * np.nanmax(np.abs(I)) if np.nanmax(np.abs(I)) > 0 else 0
