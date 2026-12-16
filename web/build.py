@@ -159,6 +159,9 @@ AddType application/wasm .wasm
 AddType application/octet-stream .bin
 <IfModule mod_rewrite.c>
 RewriteEngine On
+# source code and measured data are no part of the website, should such files ever be left in this folder
+RewriteRule \\.(pdf|py|md|mpt|dta|xlsx?|csv|docx|command|bat|toml|example)$ - [F,L]
+RewriteRule ^(ui|echem|assets|sample_data|tests|web|Dockerfile|requirements\\.txt|packages\\.txt)(/|$) - [F,L]
 # every page of the app has an address of its own (hecaion.com/eis): they are all the same file
 RewriteRule ^({PAGES})/?$ index.html [L]
 </IfModule>
