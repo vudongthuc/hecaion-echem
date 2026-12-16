@@ -5,9 +5,12 @@ Streamlit 1.50). hecaion.com serves the folder this script writes.
 
   python3 web/build.py          write public_release/hecaion.com/ and hecaion-web.zip next to it
   python3 web/build.py serve    the same, then open it at http://127.0.0.1:8090 (like the web host does)
+  python3 web/build.py site     the same, then commit the folder to the branch "site" (only the website, no source code);
+                                after `git push origin site` the web host takes the new version by itself
   python3 web/build.py packs    rebuild the library packs (only when a library changes), see make_packs.html
 
-After a change of the app only two files differ: index.html and pack/app.bin.
+The web host must be connected to the branch "site", never to "main". After a change of the app only two files differ:
+index.html and pack/app.bin.
 web/vendor/ holds the runtime and the packs (about 100 MB, not in Git): stlite 1.1.0 (Apache-2.0), Pyodide 0.28.2
 (MPL-2.0), Liberation and Carlito fonts (OFL).
 """
@@ -65,10 +68,16 @@ def pack(files) -> bytes:
     return buf.getvalue()
 
 
+def clean_mpt(data: bytes) -> bytes:
+    """An EC-Lab file without the folder paths, network addresses and serial numbers of its header."""
+    data = re.sub(rb"(?m)^((?:Loaded Setting File|\s*Directory|\s*Host|Address) : )[^\r\n]*", rb"\1(removed)", data)
+    return re.sub(rb"(?m)^((?:Run on channel|Device) : [^\r\n]*\(SN )[^)\r\n]*\)", rb"\1removed)", data)
+
+
 def app_pack() -> bytes:
     names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z", *APP], cwd=ROOT).decode()
     names = sorted(n for n in names.split("\0") if n and os.path.exists(os.path.join(ROOT, n)))
-    files = {n: read(ROOT, n) for n in names}
+    files = {n: clean_mpt(read(ROOT, n)) if n.endswith(".mpt") else read(ROOT, n) for n in names}
     files["app.py"] = files["app.py"].replace(b"\nimport streamlit as st\n", b"\nimport hecaion_web\nimport streamlit as st\n", 1)
     if b"import hecaion_web" not in files["app.py"]:
         raise SystemExit("app.py: no place for the speed-ups")
@@ -222,6 +231,27 @@ def build():
           + f"; {zp}: {os.path.getsize(zp) / 1e6:.0f} MB")
 
 
+def commit_site():
+    """The built folder as a commit of the branch "site", made beside the working tree (with an index of its own)."""
+    git = ["git", "-C", ROOT, "--work-tree", OUT]
+    idx = os.path.join(subprocess.check_output(["git", "-C", ROOT, "rev-parse", "--absolute-git-dir"]).decode().strip(),
+                       "index-site")
+    env = {**os.environ, "GIT_INDEX_FILE": idx}
+    subprocess.run([*git, "read-tree", "--empty"], check=True, env=env)
+    subprocess.run([*git, "-c", "core.autocrlf=false", "add", "-A", "-f", "--", OUT, ":(exclude,glob)**/.DS_Store"],
+                   check=True, env=env, cwd=OUT)
+    tree = subprocess.check_output([*git, "write-tree"], env=env).decode().strip()
+    old = subprocess.run(["git", "-C", ROOT, "rev-parse", "-q", "--verify", "refs/heads/site"], capture_output=True)
+    parent = old.stdout.decode().strip()
+    if parent and subprocess.check_output(["git", "-C", ROOT, "rev-parse", parent + "^{tree}"]).decode().strip() == tree:
+        print("branch site: nothing new")
+        return
+    c = subprocess.check_output(["git", "-C", ROOT, "commit-tree", tree, *(["-p", parent] if parent else []), "-m",
+                                 "Website built by web/build.py"]).decode().strip()
+    subprocess.run(["git", "-C", ROOT, "update-ref", "refs/heads/site", c], check=True)
+    print("branch site:", c[:7], "→ git push origin site")
+
+
 TYPES = {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".svg": "image/svg+xml",
          ".bin": "application/octet-stream"}
 
@@ -267,3 +297,5 @@ if __name__ == "__main__":
         build()
         if what == "serve":
             serve(OUT, 8090)
+        elif what == "site":
+            commit_site()
